@@ -52,7 +52,7 @@ class Settings(BaseSettings):
     max_attempts: int = 2
     min_connected_seconds_for_review: int = 8
     active_call_timeout_seconds: int = 600
-    quota_reservation_seconds: int = 120
+    quota_reservation_seconds: int = 90  # 65s call cap rounded up to India 30/30 pulse
 
     environment: str = "development"
 

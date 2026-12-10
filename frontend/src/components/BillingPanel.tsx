@@ -5,8 +5,10 @@ import { apiGet, apiPost } from "@/lib/api";
 
 interface Plan {
   tier: string;
-  price_inr_monthly: number;
-  monthly_minutes: number;
+  price_inr?: number;
+  price_inr_monthly?: number;
+  minutes?: number;
+  monthly_minutes?: number;
   effective_rate_per_minute: number;
   current: boolean;
 }
@@ -15,11 +17,12 @@ interface Usage {
   plan_tier: string;
   minutes_used: number;
   monthly_minute_quota: number;
+  minute_credit_minutes?: number;
+  minute_balance_minutes?: number;
   usage_pct: number;
   minutes_remaining: number;
   estimated_cost_inr: number;
   quota_exhausted: boolean;
-  plan_expires_at?: string | null;
 }
 
 declare global {
@@ -68,7 +71,7 @@ export default function BillingPanel() {
         currency: "INR",
         order_id: order.order_id,
         name: "FleetVoice AI",
-        description: `${tier} plan subscription`,
+        description: `${tier} prepaid minute pack`,
         handler: async (response: { razorpay_payment_id: string; razorpay_order_id: string; razorpay_signature: string }) => {
           try {
             await apiPost("/api/v1/billing/verify", {
@@ -101,7 +104,7 @@ export default function BillingPanel() {
       <div>
         <div className="mb-1 flex justify-between text-sm">
           <span className="text-slate-300">
-            {usage.plan_tier} plan — {usage.minutes_used.toLocaleString()} of {usage.monthly_minute_quota.toLocaleString()} minutes used
+            {usage.plan_tier} pack — {usage.minutes_used.toLocaleString()} of {(usage.minute_credit_minutes ?? usage.monthly_minute_quota).toLocaleString()} prepaid minutes used
           </span>
           <span className={usage.usage_pct > 80 ? "text-red-400" : "text-slate-400"}>{usage.usage_pct}%</span>
         </div>
@@ -109,14 +112,12 @@ export default function BillingPanel() {
           <div className={`h-2.5 rounded-full ${usage.usage_pct > 80 ? "bg-red-500" : "bg-emerald-500"}`}
             style={{ width: `${Math.min(100, usage.usage_pct)}%` }} />
         </div>
-        {usage.plan_expires_at && (
-          <div className="mt-1 text-xs text-slate-500">
-            Paid access renews monthly; current activation ends {new Date(usage.plan_expires_at).toLocaleDateString()}.
-          </div>
-        )}
+        <div className="mt-1 text-xs text-slate-500">
+          {(usage.minute_balance_minutes ?? usage.minutes_remaining).toLocaleString()} minutes remaining · prepaid minutes do not expire · billing uses a 30-second minimum per answered call
+        </div>
         {usage.quota_exhausted && (
           <div className="mt-2 rounded-lg bg-red-900/30 px-3 py-2 text-sm text-red-300">
-            Monthly minutes exhausted — outbound dialing is paused. Upgrade below to resume immediately.
+            Prepaid minute balance exhausted — outbound dialing is paused. Buy more minutes below to resume immediately.
           </div>
         )}
       </div>
@@ -126,8 +127,8 @@ export default function BillingPanel() {
           <div key={p.tier}
             className={`rounded-xl border p-4 ${p.current ? "border-emerald-500 bg-emerald-900/10" : "border-slate-700 bg-slate-950"}`}>
             <div className="font-semibold">{p.tier}</div>
-            <div className="mt-1 text-xl font-bold">₹{p.price_inr_monthly.toLocaleString()}<span className="text-xs font-normal text-slate-500">/mo</span></div>
-            <div className="mt-1 text-xs text-slate-400">{p.monthly_minutes.toLocaleString()} min · ₹{p.effective_rate_per_minute}/min</div>
+            <div className="mt-1 text-xl font-bold">{(p.price_inr ?? p.price_inr_monthly ?? 0) === 0 ? "Free" : `₹${(p.price_inr ?? p.price_inr_monthly ?? 0).toLocaleString()}`}<span className="text-xs font-normal text-slate-500">{(p.price_inr ?? p.price_inr_monthly ?? 0) === 0 ? "" : " one-time"}</span></div>
+            <div className="mt-1 text-xs text-slate-400">{(p.minutes ?? p.monthly_minutes ?? 0).toLocaleString()} prepaid min · ₹{p.effective_rate_per_minute}/min</div>
             {p.current ? (
               <div className="mt-3 text-xs font-medium text-emerald-400">Current plan</div>
             ) : p.tier !== "TRIAL" ? (
@@ -136,9 +137,9 @@ export default function BillingPanel() {
                 disabled={!keyId || (state.status === "working" && state.tier === p.tier)}
                 className="mt-3 w-full rounded-lg bg-slate-800 py-1.5 text-xs font-medium text-white hover:bg-emerald-600 disabled:opacity-40"
               >
-                {state.status === "working" && state.tier === p.tier ? "Opening checkout…" : "Upgrade"}
+                {state.status === "working" && state.tier === p.tier ? "Opening checkout…" : "Buy minutes"}
               </button>
-            ) : <div className="mt-3 text-xs text-slate-600">free forever</div>}
+            ) : <div className="mt-3 text-xs text-slate-600">included once</div>}
             {state.tier === p.tier && state.status === "done" && (
               <div className="mt-2 text-xs text-emerald-400">Plan activated!</div>
             )}
@@ -150,7 +151,7 @@ export default function BillingPanel() {
       </div>
       {!keyId && (
         <div className="text-xs text-slate-500">
-          Online payments activate once the platform configures Razorpay keys. Contact sales for manual upgrade.
+          Online payments activate once the platform configures Razorpay keys. Contact sales for manual minute purchase.
         </div>
       )}
     </div>

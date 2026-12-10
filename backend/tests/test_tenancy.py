@@ -64,7 +64,8 @@ async def test_new_tenant_starts_on_trial_with_quota():
         token = r.json()["token"]
         usage = (await c.get("/api/v1/analytics/usage", headers=auth(token))).json()
         assert usage["plan_tier"] == "TRIAL"
-        assert usage["monthly_minute_quota"] == 200
+        assert usage["monthly_minute_quota"] == 50
+        assert usage["minute_balance_minutes"] == 50.0
         assert usage["minutes_used"] == 0.0
 
 
@@ -148,7 +149,7 @@ async def test_viewer_role_restrictions():
 
 
 async def test_quota_blocks_dialing():
-    """An operator whose billing-cycle minutes are exhausted gets no new dials."""
+    """An operator whose prepaid minute credit is exhausted gets no new dials."""
     from app.workers.dialer import dial_due_jobs
 
     async with client() as c:
@@ -157,7 +158,7 @@ async def test_quota_blocks_dialing():
 
     async with SessionLocal() as db:
         op = await db.get(Operator, op_id)
-        op.monthly_minute_quota = 1  # 1 minute only
+        op.minute_credit_seconds = 60  # 1 lifetime minute only
         bus = Bus(operator_id=op_id, bus_number="MH-01-QQ-0001")
         db.add(bus)
         await db.flush()
@@ -166,7 +167,7 @@ async def test_quota_blocks_dialing():
                     scheduled_arrival=now, actual_arrival=now)
         db.add(trip)
         await db.flush()
-        # an old completed call that already burned 2 minutes this cycle
+        # an old completed call that already burned 2 lifetime minutes
         db.add(CallJob(operator_id=op_id, trip_id=trip.id, passenger_name="Old",
                        passenger_phone="+919000000001", scheduled_at=now - timedelta(hours=2),
                        status=CallStatus.COMPLETED, billed_seconds=120))
@@ -205,7 +206,7 @@ async def test_billing_verify_signature(monkeypatch):
         async with SessionLocal() as db:
             db.add(BillingPayment(
                 operator_id=operator_id, order_id=order_id, plan_tier=PlanTier.STARTER,
-                amount_paise=499900, currency="INR", status=PaymentStatus.CREATED,
+                amount_paise=160000, currency="INR", status=PaymentStatus.CREATED,
             ))
             await db.commit()
 
@@ -213,12 +214,12 @@ async def test_billing_verify_signature(monkeypatch):
         async def fake_rzp_get(path):
             if path == f"/orders/{order_id}":
                 return {
-                    "id": order_id, "amount": 499900, "currency": "INR",
+                    "id": order_id, "amount": 160000, "currency": "INR",
                     "notes": {"operator_id": operator_id, "plan_tier": "STARTER"},
                 }
             if path == f"/payments/{payment_id}":
                 return {
-                    "id": payment_id, "order_id": order_id, "amount": 499900,
+                    "id": payment_id, "order_id": order_id, "amount": 160000,
                     "currency": "INR", "status": "captured", "captured": True,
                 }
             raise AssertionError(path)
@@ -234,14 +235,15 @@ async def test_billing_verify_signature(monkeypatch):
             "order_id": order_id, "payment_id": payment_id, "signature": good_sig, "plan_tier": "ENTERPRISE"})
         assert substituted.status_code == 400
 
-        # correct order/payment metadata activates the purchased plan and lifts quota
+        # correct order/payment metadata credits the purchased minute pack
         ok = await c.post("/api/v1/billing/verify", headers=auth(token), json={
             "order_id": order_id, "payment_id": payment_id, "signature": good_sig, "plan_tier": "STARTER"})
         assert ok.status_code == 200, ok.text
 
         usage = (await c.get("/api/v1/analytics/usage", headers=auth(token))).json()
         assert usage["plan_tier"] == "STARTER"
-        assert usage["monthly_minute_quota"] == 5000
+        assert usage["monthly_minute_quota"] == 550  # 50 trial + 500 purchased lifetime minutes
+        assert usage["minute_balance_minutes"] == 550.0
 
         # plans catalog renders
         plans = (await c.get("/api/v1/billing/plans", headers=auth(token))).json()["plans"]

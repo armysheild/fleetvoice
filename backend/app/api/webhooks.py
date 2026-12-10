@@ -56,6 +56,7 @@ async def plivo_hangup(request: Request, call_job_id: str, db: AsyncSession = De
         duration_seconds=parse_int(form.get("Duration")),
         billed_duration_seconds=parse_int(form.get("BillDuration")),
         hangup_cause=form.get("HangupCause") or form.get("CallStatus") or "",
+        call_uuid=form.get("CallUUID") or form.get("CallUuid") or form.get("call_uuid"),
     )
     if changed:
         await db.commit()

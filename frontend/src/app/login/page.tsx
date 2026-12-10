@@ -35,7 +35,7 @@ export default function LoginPage() {
       }
       const data: TokenResponse = await res.json();
       setToken(data.token);
-      router.push("/");
+      router.push("/overview");
     } catch (err) {
       setError(err instanceof Error ? err.message : "failed");
     } finally {
@@ -95,7 +95,7 @@ export default function LoginPage() {
 
             <button type="submit" disabled={busy}
               className="w-full rounded-lg bg-emerald-600 py-2.5 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50">
-              {busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create fleet account — free 200 min trial"}
+              {busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create fleet account — free 50 min trial"}
             </button>
           </form>
 

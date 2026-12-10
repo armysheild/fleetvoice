@@ -176,7 +176,7 @@ async def release_call_slot(operator_id: str, call_job_id: str):
 async def acquire_quota_reservation(operator_id: str, call_job_id: str,
                                     max_reservations: int,
                                     ttl_seconds: int = 1800) -> bool:
-    """Reserve the minimum one minute for a call atomically across workers."""
+    """Reserve maximum prepaid seconds for one call atomically across workers."""
     import time
     if max_reservations <= 0:
         return False

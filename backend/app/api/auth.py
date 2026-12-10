@@ -74,6 +74,7 @@ async def signup(payload: SignupRequest, request: Request, db: AsyncSession = De
         max_cps=3, max_concurrency=50,
         plan_tier=PlanTier.TRIAL,
         monthly_minute_quota=PLAN_QUOTAS[PlanTier.TRIAL],
+        minute_credit_seconds=PLAN_QUOTAS[PlanTier.TRIAL] * 60,
     )
     db.add(operator)
     await db.flush()

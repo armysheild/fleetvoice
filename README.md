@@ -41,9 +41,9 @@ manifest CSV/JSON ──► scheduler (45min post-arrival, TRAI 09:00–21:00 IS
 
 FleetVoice is a **multi-tenant SaaS**. Every operator (bus fleet company) is an isolated tenant:
 
-- **Signup** (`/login` -> "New operator") provisions a tenant on the free **TRIAL plan (200 minutes)** with an OWNER account. No shared data ever crosses tenants — every query is scoped to the JWT's `operator_id`.
+- **Signup** (`/login` -> "New operator") provisions a tenant with **50 free trial minutes** and an OWNER account. No shared data ever crosses tenants — every query is scoped to the JWT's `operator_id`.
 - **Roles**: `OWNER` (billing + invites + settings), `SUPERVISOR` (operations, test calls), `VIEWER` (read-only analytics).
-- **Plans**: TRIAL (200 min, free) -> STARTER (5,000 min, Rs 4,999/mo) -> GROWTH (20,000 min, Rs 14,999/mo) -> ENTERPRISE (100,000 min). Upgrades run through Razorpay checkout with server-side signature verification; quota enforcement pauses dialing when plan minutes are exhausted and resumes instantly on upgrade.
+- **Prepaid minute packs**: TRIAL (50 min, free) -> STARTER (500 min, Rs 1,600) -> GROWTH (2,500 min, Rs 8,000) -> ENTERPRISE (10,000 min, Rs 32,000), equivalent to Rs 3.20 per connected minute. Purchases run through Razorpay checkout with server-side verification; credits never expire, unanswered calls do not consume credit, and dialing pauses when the prepaid balance is exhausted.
 - **Demo tenant**: `demo@humsafar.in` / `demo1234` (seeded Humsafar Travels data).
 
 ### Security posture
@@ -110,7 +110,7 @@ See `backend/app/` (FastAPI, SQLAlchemy, voice pipeline, workers) and `frontend/
 1. Set `ENVIRONMENT=production`, a strong `JWT_SECRET`, HTTPS `PUBLIC_BASE_URL`, exact frontend origins in `CORS_ALLOWED_ORIGINS`, PostgreSQL `DATABASE_URL`, and shared Redis. Production startup fails fast if core Plivo/Sarvam/Gemini configuration is missing or SQLite is selected.
 2. Provision real Plivo caller-ID numbers and put them in **Settings → Caller ID Pool**. The Plivo account API can authenticate even when no numbers are rented, but outbound calls require at least one number.
 3. Expose only the backend/frontend through a TLS reverse proxy. Compose binds PostgreSQL and Redis to localhost; do not publish them publicly. Recordings are stored in the private compose volume by default, or configure external private S3 with `S3_ENDPOINT_URL` and related settings.
-4. Configure Razorpay webhooks for `payment.captured`, `order.paid`, and `payment.failed` at `POST /api/v1/billing/webhook` with `RAZORPAY_WEBHOOK_SECRET`. Each captured order activates the purchased tier for 30 days; expired paid tiers automatically fall back to TRIAL instead of receiving perpetual monthly quota.
+4. Configure Razorpay webhooks for `payment.captured`, `order.paid`, and `payment.failed` at `POST /api/v1/billing/webhook` with `RAZORPAY_WEBHOOK_SECRET`. Each captured order credits the purchased prepaid minute pack once; repeat purchases add more minutes without overwriting unused balance.
 5. Hybrid WhatsApp mode requires a Meta Cloud API access token, phone-number id, app secret, verify token, and an approved template. The current sender supplies four body parameters in this order: passenger first name, operator name, route, bus number; the template should ask the passenger to reply with a 1–5 rating. Replies are signature-verified. If no reply arrives within `WHATSAPP_RESPONSE_TIMEOUT_MINUTES` (default 120), the passenger falls back to voice. Replies that cannot be uniquely attributed to one tenant/job are ignored rather than risking cross-tenant mutation.
 6. Urgent escalation webhooks are signed. Receivers should verify `X-FleetVoice-Signature` as hex HMAC-SHA256 of `timestamp + "." + raw_body` using the tenant secret displayed in Settings, and reject old timestamps.
-7. Minutes are enforced before dialing using short-lived maximum-call reservations (default 120 seconds because the hard call cap is 65 seconds), then settled from actual billed duration. This prevents concurrent calls from overshooting plan quota.
+7. Minutes are enforced before dialing using short-lived maximum-call reservations (default 90 seconds: the 65-second hard call cap rounded to India's 30/30 pulse), then settled from actual billed duration. This prevents concurrent calls from overshooting prepaid credit.

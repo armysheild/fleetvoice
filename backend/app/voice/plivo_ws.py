@@ -390,7 +390,12 @@ class VoiceCallSession:
             if job:
                 job.connected_seconds = max(job.connected_seconds, connected_seconds)
                 if connected_seconds > 0:
-                    job.billed_seconds = max(job.billed_seconds, max(connected_seconds, 60))
+                    from ..workers.call_lifecycle import record_billed_usage
+                    record_billed_usage(
+                        job,
+                        duration_seconds=connected_seconds,
+                        call_uuid=job.plivo_call_uuid,
+                    )
                 job.recording_s3_key = key
                 job.updated_at = datetime.now(timezone.utc)
                 await db.commit()

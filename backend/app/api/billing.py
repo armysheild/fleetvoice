@@ -1,20 +1,20 @@
-"""Razorpay subscription billing: plan catalog, order creation, payment
-verification, and webhook-driven plan activation.
+"""Razorpay prepaid minute-pack billing: catalog, order creation, payment
+verification, and webhook-driven minute-credit activation.
 
 Security model: the browser signature is necessary but not sufficient. Before
-activation, the server fetches the Razorpay order and payment and checks tenant,
+crediting minutes, the server fetches the Razorpay order and payment and checks tenant,
 tier, amount, currency, order linkage, and captured status against the local
 idempotent billing_payments record.
 """
 import hashlib
 import hmac
 import logging
-from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,8 +22,10 @@ from ..auth import get_current_user
 from ..config import settings
 from ..database import get_db
 from ..redis_client import fixed_window_allow
-from ..models import (PLAN_PRICES_INR, PLAN_QUOTAS, BillingPayment, Operator,
-                      PaymentStatus, PlanTier, User, UserRole)
+from ..models import (MINIMUM_BILLABLE_SECONDS_PER_ANSWERED_CALL, PLAN_PRICES_INR,
+                      PLAN_QUOTAS, STANDARD_VOICE_RATE_PER_MINUTE_INR,
+                      BillingPayment, Operator, PaymentStatus, PlanTier, User,
+                      UserRole)
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/billing", tags=["billing"])
@@ -53,9 +55,13 @@ async def list_plans(user: User = Depends(get_current_user), db: AsyncSession = 
     for tier in PlanTier:
         plans.append({
             "tier": tier.value,
-            "price_inr_monthly": PLAN_PRICES_INR[tier],
-            "monthly_minutes": PLAN_QUOTAS[tier],
+            "price_inr": PLAN_PRICES_INR[tier],
+            "price_inr_monthly": PLAN_PRICES_INR[tier],  # legacy field; packs are one-time
+            "minutes": PLAN_QUOTAS[tier],
+            "monthly_minutes": PLAN_QUOTAS[tier],  # legacy field; packs do not expire monthly
             "effective_rate_per_minute": round(PLAN_PRICES_INR[tier] / PLAN_QUOTAS[tier], 2) if PLAN_QUOTAS[tier] else 0,
+            "standard_rate_per_minute": STANDARD_VOICE_RATE_PER_MINUTE_INR,
+            "minimum_billable_seconds": MINIMUM_BILLABLE_SECONDS_PER_ANSWERED_CALL,
             "current": tier == operator.plan_tier,
         })
     return {"plans": plans, "razorpay_key_id": settings.razorpay_key_id or None}
@@ -68,7 +74,7 @@ class OrderRequest(BaseModel):
 @router.post("/order")
 async def create_order(payload: OrderRequest, user: User = Depends(get_current_user),
                        db: AsyncSession = Depends(get_db)):
-    """Create a Razorpay order for a plan upgrade and persist it for verification."""
+    """Create a Razorpay order for a prepaid minute pack and persist it for verification."""
     if user.role == UserRole.VIEWER:
         raise HTTPException(403, "viewers cannot manage billing")
     if not await fixed_window_allow(f"billing-order:{user.operator_id}", limit=10, window_seconds=3600):
@@ -104,7 +110,7 @@ async def create_order(payload: OrderRequest, user: User = Depends(get_current_u
         resp = await client.post(f"{RZP_BASE}/orders", json={
             "amount": amount_paise,
             "currency": "INR",
-            "receipt": f"{operator.slug}-{tier.value.lower()}",
+            "receipt": f"{operator.slug[:16]}-{tier.value.lower()}-{uuid4().hex[:12]}"[:40],
             "notes": {
                 "operator_id": operator.id,
                 "plan_tier": tier.value,
@@ -143,26 +149,27 @@ class VerifyRequest(BaseModel):
 
 
 async def _activate_plan(db: AsyncSession, operator_id: str, tier: PlanTier):
+    """Credit a successfully paid prepaid minute pack.
+
+    Minute packs do not expire. Re-buying the same or another pack adds more
+    lifetime credit, while the tier fields record the most recent pack for
+    display/reporting.
+    """
     operator = await db.get(Operator, operator_id)
     if operator:
-        now = datetime.now(timezone.utc)
-        renewing_same_tier = operator.plan_tier == tier
-        operator.plan_tier = tier
-        operator.monthly_minute_quota = PLAN_QUOTAS[tier]
-        if tier == PlanTier.TRIAL:
-            operator.plan_expires_at = None
-        elif renewing_same_tier and operator.plan_expires_at:
-            expiry = operator.plan_expires_at
-            if expiry.tzinfo is None:
-                expiry = expiry.replace(tzinfo=timezone.utc)
-            if expiry > now:
-                # Renewal of the same paid tier extends the current paid period.
-                operator.plan_expires_at = expiry + timedelta(days=30)
-            else:
-                operator.plan_expires_at = now + timedelta(days=30)
-        else:
-            operator.plan_expires_at = now + timedelta(days=30)
-        log.info("operator %s activated %s through %s", operator.slug, tier.value, operator.plan_expires_at)
+        added_seconds = PLAN_QUOTAS[tier] * 60
+        await db.execute(
+            update(Operator).where(Operator.id == operator_id).values(
+                plan_tier=tier,
+                monthly_minute_quota=PLAN_QUOTAS[tier],
+                minute_credit_seconds=Operator.minute_credit_seconds + added_seconds,
+                plan_expires_at=None,
+            )
+        )
+        log.info(
+            "operator %s credited %s minutes from %s pack",
+            operator.slug, PLAN_QUOTAS[tier], tier.value,
+        )
 
 
 async def _payment_record(db: AsyncSession, order_id: str) -> BillingPayment | None:
@@ -199,13 +206,26 @@ def _validate_payment(payment: dict, record: BillingPayment, payment_id: str | N
 
 
 async def _mark_captured(db: AsyncSession, record: BillingPayment, payment_id: str | None = None):
-    if record.status != PaymentStatus.CAPTURED:
-        record.status = PaymentStatus.CAPTURED
-        if payment_id:
-            record.payment_id = payment_id
+    """Atomically claim first capture so verify+webhook races cannot double-credit."""
+    values = {"status": PaymentStatus.CAPTURED}
+    if payment_id:
+        values["payment_id"] = payment_id
+    result = await db.execute(
+        update(BillingPayment).where(
+            BillingPayment.id == record.id,
+            BillingPayment.status != PaymentStatus.CAPTURED,
+        ).values(**values)
+    )
+    first_capture = result.rowcount == 1
+    if first_capture:
         await _activate_plan(db, record.operator_id, record.plan_tier)
     elif payment_id and not record.payment_id:
-        record.payment_id = payment_id
+        await db.execute(
+            update(BillingPayment).where(
+                BillingPayment.id == record.id,
+                BillingPayment.payment_id.is_(None),
+            ).values(payment_id=payment_id)
+        )
     try:
         await db.commit()
     except IntegrityError:

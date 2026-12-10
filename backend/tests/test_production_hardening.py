@@ -276,21 +276,42 @@ async def test_answered_call_without_media_stream_is_not_marked_completed():
         assert job.connected_seconds == 0
 
 
-async def test_expired_paid_plan_downgrades_to_trial():
-    from app.models import PLAN_QUOTAS, PlanTier
-    from app.workers.dialer import expire_paid_plans
+def test_india_voice_billing_rounds_to_30_second_pulses():
+    from app.workers.call_lifecycle import round_up_billing_pulse
+    assert round_up_billing_pulse(0) == 0
+    assert round_up_billing_pulse(1) == 30
+    assert round_up_billing_pulse(30) == 30
+    assert round_up_billing_pulse(31) == 60
+    assert round_up_billing_pulse(61) == 90
+
+
+async def test_billed_usage_accumulates_retry_attempts_without_duplicate_uuid():
+    from app.workers.call_lifecycle import record_billed_usage
+    job_id, _ = await seed_job(status=CallStatus.DIALING)
+    async with SessionLocal() as db:
+        job = await db.get(CallJob, job_id)
+        job.plivo_call_uuid = "call-a"
+        assert record_billed_usage(job, billed_duration_seconds=30, call_uuid="call-a") == 30
+        assert record_billed_usage(job, billed_duration_seconds=30, call_uuid="call-a") == 0
+        assert record_billed_usage(job, billed_duration_seconds=60, call_uuid="call-a") == 30
+        job.attempt_billed_seconds = 0
+        job.plivo_call_uuid = "call-b"  # retry attempt
+        assert record_billed_usage(job, billed_duration_seconds=30, call_uuid="call-b") == 30
+        assert job.billed_seconds == 90
+        assert job.billed_call_amounts == {"call-a": 60, "call-b": 30}
+
+
+async def test_prepaid_minute_balance_blocks_dialing():
+    from app.workers.dialer import quota_exhausted
     job_id, op_id = await seed_job(status=CallStatus.QUEUED)
     async with SessionLocal() as db:
         op = await db.get(Operator, op_id)
-        op.plan_tier = PlanTier.STARTER
-        op.monthly_minute_quota = PLAN_QUOTAS[PlanTier.STARTER]
-        op.plan_expires_at = datetime.now(timezone.utc) - timedelta(days=1)
+        op.minute_credit_seconds = 30
+        job = await db.get(CallJob, job_id)
+        job.status = CallStatus.COMPLETED
+        job.billed_seconds = 30
         await db.commit()
-        assert await expire_paid_plans(db, datetime.now(timezone.utc)) == 1
-    async with SessionLocal() as db:
-        op = await db.get(Operator, op_id)
-        assert op.plan_tier == PlanTier.TRIAL
-        assert op.monthly_minute_quota == PLAN_QUOTAS[PlanTier.TRIAL]
+        assert await quota_exhausted(db, op) is True
 
 
 def test_plivo_v3_signature_accepts_sdk_signed_post_and_ws(monkeypatch):

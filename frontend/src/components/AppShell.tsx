@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { API_BASE, getToken, setToken } from "@/lib/api";
 
 const NAV = [
-  { href: "/", label: "Overview" },
+  { href: "/overview", label: "Overview" },
   { href: "/calls", label: "Call Reviews" },
   { href: "/fleet", label: "Fleet & Drivers" },
   { href: "/campaigns", label: "Campaigns" },
@@ -28,9 +28,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
 
   const isAuthPage = pathname.startsWith("/login");
+  const isPublicPage = pathname === "/" || isAuthPage;
 
   useEffect(() => {
-    if (isAuthPage) { setReady(true); return; }
+    if (isPublicPage) { setReady(true); return; }
     const token = getToken();
     if (!token) {
       router.replace("/login");
@@ -43,9 +44,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       })
       .then((data) => { setMe(data); setReady(true); })
       .catch(() => { setToken(null); router.replace("/login"); });
-  }, [isAuthPage, router]);
+  }, [isPublicPage, router]);
 
-  if (isAuthPage) return <>{children}</>;
+  if (isPublicPage) return <>{children}</>;
   if (!ready) {
     return <div className="flex min-h-screen items-center justify-center text-slate-500">Loading…</div>;
   }

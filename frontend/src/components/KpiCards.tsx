@@ -25,7 +25,7 @@ export default function KpiCards({ m }: { m: OverviewMetrics }) {
       <Card
         label="Minutes Used"
         value={`${m.connected_minutes_used.toLocaleString()}`}
-        sub={`${quotaPct}% of ${m.monthly_minute_quota.toLocaleString()} quota · est. ₹${m.estimated_cost_inr.toLocaleString()}`}
+        sub={`${quotaPct}% of ${m.monthly_minute_quota.toLocaleString()} prepaid credit · est. ₹${m.estimated_cost_inr.toLocaleString()}`}
       />
       <Card
         label="Urgent Escalations"

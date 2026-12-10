@@ -7,14 +7,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import get_current_user
 from ..database import get_db
-from ..models import (PLAN_PRICES_INR, Bus, CallJob, CallReview, CallStatus, Operator,
-                      Sentiment, Trip, User)
+from ..models import (PLAN_PRICES_INR, STANDARD_VOICE_RATE_PER_MINUTE_INR, Bus,
+                      CallJob, CallReview, CallStatus, Operator, Sentiment, Trip,
+                      User)
 from ..schemas import BusLeaderboardRow, DailyTrendPoint, IssueTagCount, OverviewMetrics
-from ..workers.dialer import cycle_billed_seconds
+from ..workers.dialer import billed_seconds_total, minute_balance_seconds
 
 router = APIRouter(prefix="/api/v1/analytics", tags=["analytics"])
 
-COST_PER_MINUTE_INR = 5.0  # blended telephony + STT + TTS + LLM cost estimate
+COST_PER_MINUTE_INR = STANDARD_VOICE_RATE_PER_MINUTE_INR
 
 
 async def _operator(db: AsyncSession, user: User) -> Operator:
@@ -40,7 +41,7 @@ async def overview(user: User = Depends(get_current_user), db: AsyncSession = De
         CallReview.operator_id == oid
     ))).scalar()
 
-    billed = await cycle_billed_seconds(db, operator)
+    billed = await billed_seconds_total(db, operator)
     minutes_used = round(billed / 60.0, 1)
 
     urgent = (await db.execute(select(func.count(CallReview.id)).where(
@@ -56,7 +57,7 @@ async def overview(user: User = Depends(get_current_user), db: AsyncSession = De
         pickup_rate_pct=round(100.0 * completed / dialed, 1) if dialed else 0.0,
         avg_fleet_rating=round(float(avg_rating or 0), 2),
         connected_minutes_used=minutes_used,
-        monthly_minute_quota=operator.monthly_minute_quota,
+        monthly_minute_quota=round(operator.minute_credit_seconds / 60),
         estimated_cost_inr=round(minutes_used * COST_PER_MINUTE_INR, 2),
         urgent_escalations=urgent,
         reviews_count=reviews_count,
@@ -65,26 +66,29 @@ async def overview(user: User = Depends(get_current_user), db: AsyncSession = De
 
 @router.get("/usage")
 async def usage(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    """Current billing-cycle minute consumption vs plan quota."""
+    """Lifetime minute consumption against prepaid minute credit."""
     operator = await _operator(db, user)
     now = datetime.now(timezone.utc)
     cycle_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
-    billed = await cycle_billed_seconds(db, operator)
+    billed = await billed_seconds_total(db, operator)
+    balance_seconds = await minute_balance_seconds(db, operator)
     minutes = round(billed / 60.0, 1)
-    quota = operator.monthly_minute_quota
+    credit_minutes = round(operator.minute_credit_seconds / 60.0, 1)
 
     return {
         "plan_tier": operator.plan_tier.value,
         "plan_price_inr": PLAN_PRICES_INR[operator.plan_tier],
         "minutes_used": minutes,
-        "monthly_minute_quota": quota,
-        "usage_pct": round(100.0 * minutes / quota, 1) if quota else 0.0,
-        "minutes_remaining": max(0.0, round(quota - minutes, 1)),
+        "monthly_minute_quota": credit_minutes,  # backwards-compatible field now means total prepaid credit
+        "minute_credit_minutes": credit_minutes,
+        "minute_balance_minutes": round(balance_seconds / 60.0, 1),
+        "usage_pct": round(100.0 * minutes / credit_minutes, 1) if credit_minutes else 0.0,
+        "minutes_remaining": round(balance_seconds / 60.0, 1),
         "estimated_cost_inr": round(minutes * COST_PER_MINUTE_INR, 2),
         "cycle_start": cycle_start.isoformat(),
-        "plan_expires_at": operator.plan_expires_at.isoformat() if operator.plan_expires_at else None,
-        "quota_exhausted": minutes >= quota,
+        "plan_expires_at": None,
+        "quota_exhausted": balance_seconds < 30,
     }
 
 

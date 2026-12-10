@@ -13,7 +13,8 @@ from sqlalchemy import func, select, update
 
 from ..config import settings
 from ..database import SessionLocal
-from ..models import CallJob, CallStatus, Operator, PlanTier
+from ..models import (MINIMUM_BILLABLE_SECONDS_PER_ANSWERED_CALL, CallJob,
+                      CallStatus, Operator)
 from ..redis_client import (acquire_call_slot, acquire_cps_token, acquire_quota_reservation,
                             next_caller_id, release_call_slot, release_quota_reservation)
 from .call_lifecycle import release_call_resources, sweep_stale_active_jobs
@@ -48,55 +49,35 @@ async def place_plivo_call(job: CallJob, operator: Operator, caller_id: str,
             await client.aclose()
 
 
-async def cycle_billed_seconds(db, operator: Operator) -> int:
-    """Minutes billed in the current calendar billing cycle, by completion time."""
-    now = datetime.now(timezone.utc)
-    cycle_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+async def billed_seconds_total(db, operator: Operator) -> int:
+    """Lifetime billed seconds consumed against prepaid minute credit."""
     return (await db.execute(select(func.coalesce(func.sum(CallJob.billed_seconds), 0)).where(
-        CallJob.operator_id == operator.id, CallJob.updated_at >= cycle_start,
+        CallJob.operator_id == operator.id,
     ))).scalar() or 0
 
 
+async def minute_balance_seconds(db, operator: Operator) -> int:
+    """Unbilled prepaid seconds remaining for this operator."""
+    billed = await billed_seconds_total(db, operator)
+    return max(0, operator.minute_credit_seconds - billed)
+
+
 async def quota_exhausted(db, operator: Operator) -> bool:
-    """True when completed calls have consumed the current monthly minute quota."""
-    billed = await cycle_billed_seconds(db, operator)
-    return (billed / 60.0) >= operator.monthly_minute_quota
+    """True when there is not enough prepaid credit for the minimum answer pulse."""
+    return await minute_balance_seconds(db, operator) < MINIMUM_BILLABLE_SECONDS_PER_ANSWERED_CALL
 
 
 async def reserve_call_quota(db, operator: Operator, job: CallJob) -> bool:
     """Atomically reserve the maximum billable time before starting a call.
 
-    Reservations are released after settlement, so they do not consume quota; they
-    only prevent many simultaneous calls from overshooting the remaining minutes.
+    Reservations are released after settlement, so they do not consume credit; they
+    only prevent many simultaneous calls from overshooting the remaining balance.
     """
-    billed = await cycle_billed_seconds(db, operator)
-    quota_seconds = operator.monthly_minute_quota * 60
-    remaining_seconds = max(0, quota_seconds - billed)
+    remaining_seconds = await minute_balance_seconds(db, operator)
     max_reservations = remaining_seconds // settings.quota_reservation_seconds
     return await acquire_quota_reservation(
         operator.id, job.id, int(max_reservations), ttl_seconds=settings.active_call_timeout_seconds
     )
-
-
-async def expire_paid_plans(db, now: datetime) -> int:
-    """Downgrade one-time paid plans when their 30-day activation expires."""
-    from ..models import PLAN_QUOTAS
-    rows = (await db.execute(select(Operator).where(
-        Operator.plan_tier != PlanTier.TRIAL,
-    ))).scalars().all()
-    changed = 0
-    for operator in rows:
-        expiry = operator.plan_expires_at
-        if expiry and expiry.tzinfo is None:
-            expiry = expiry.replace(tzinfo=timezone.utc)
-        if expiry is None or expiry <= now:
-            operator.plan_tier = PlanTier.TRIAL
-            operator.monthly_minute_quota = PLAN_QUOTAS[PlanTier.TRIAL]
-            operator.plan_expires_at = None
-            changed += 1
-    if changed:
-        await db.commit()
-    return changed
 
 
 async def promote_expired_whatsapp_jobs(db, now: datetime) -> int:
@@ -135,7 +116,6 @@ async def dial_due_jobs(limit: int = 20, http_client: httpx.AsyncClient | None =
     now = datetime.now(timezone.utc)
     dialed = 0
     async with SessionLocal() as db:
-        await expire_paid_plans(db, now)
         await promote_expired_whatsapp_jobs(db, now)
         rows = (await db.execute(
             select(CallJob).where(
@@ -155,8 +135,7 @@ async def dial_due_jobs(limit: int = 20, http_client: httpx.AsyncClient | None =
                 continue
 
             if await quota_exhausted(db, operator):
-                # plan minutes exhausted — leave jobs queued; they drain when the
-                # tenant upgrades or the next billing cycle begins
+                # prepaid minute balance exhausted — leave jobs queued until a top-up
                 continue
 
             if not (operator.caller_id_pool or []):
@@ -213,6 +192,7 @@ async def dial_due_jobs(limit: int = 20, http_client: httpx.AsyncClient | None =
             caller_id = await next_caller_id(operator.id, operator.caller_id_pool or [])
             job.caller_id_used = caller_id
             job.attempt_count += 1
+            job.attempt_billed_seconds = 0
             job.updated_at = datetime.now(timezone.utc)
             await db.commit()
 

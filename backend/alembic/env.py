@@ -8,8 +8,12 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# Runtime override: DATABASE_URL env var wins over alembic.ini
+# Runtime configuration: explicit DATABASE_URL wins; otherwise use the same
+# dotenv-aware settings object as the application.
 url = os.environ.get("DATABASE_URL")
+if not url:
+    from app.config import settings
+    url = settings.database_url
 if url:
     # alembic runs sync; adapt async drivers
     url = url.replace("postgresql+asyncpg://", "postgresql://").replace("sqlite+aiosqlite:///", "sqlite:///")

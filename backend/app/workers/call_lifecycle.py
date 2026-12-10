@@ -3,7 +3,8 @@ import logging
 from datetime import datetime, timezone
 
 from ..config import settings
-from ..models import CallJob, CallStatus
+from ..models import (MINIMUM_BILLABLE_SECONDS_PER_ANSWERED_CALL,
+                      CallJob, CallStatus)
 from ..redis_client import release_call_slot, release_quota_reservation
 from .scheduler import compute_retry_at
 
@@ -21,6 +22,54 @@ def normalize_cause(value: str | None) -> str:
     return (value or "").strip().upper().replace("_", " ")
 
 
+def round_up_billing_pulse(seconds: int) -> int:
+    """India voice billing uses 30/30 pulses: 1s -> 30s, 61s -> 90s."""
+    if seconds <= 0:
+        return 0
+    pulse = MINIMUM_BILLABLE_SECONDS_PER_ANSWERED_CALL
+    return ((seconds + pulse - 1) // pulse) * pulse
+
+
+def record_billed_usage(job: CallJob, *, duration_seconds: int = 0,
+                        billed_duration_seconds: int = 0,
+                        call_uuid: str | None = None) -> int:
+    """Add carrier-billed seconds across retry attempts without double counting.
+
+    Plivo sends a unique call UUID for each physical outbound attempt. We retain
+    the highest reported BillDuration per UUID because the stream finalizer can
+    estimate usage before the authoritative hangup callback arrives. Returns the
+    newly added seconds.
+    """
+    amount = max(0, billed_duration_seconds or 0)
+    if not amount and duration_seconds > 0:
+        amount = round_up_billing_pulse(duration_seconds)
+    if amount <= 0:
+        return 0
+
+    if call_uuid:
+        amounts = dict(job.billed_call_amounts or {})
+        previous = int(amounts.get(call_uuid) or 0)
+        if amount <= previous:
+            return 0
+        amounts[call_uuid] = amount
+        job.billed_call_amounts = amounts
+        delta = amount - previous
+        job.billed_seconds += delta
+        if call_uuid == job.plivo_call_uuid:
+            job.attempt_billed_seconds = max(job.attempt_billed_seconds, amount)
+        return delta
+
+    # Development/test callbacks may omit CallUUID. Within one attempt, treat a
+    # larger value as a correction; a new dial attempt resets attempt_billed_seconds.
+    previous = job.attempt_billed_seconds
+    if amount <= previous:
+        return 0
+    delta = amount - previous
+    job.attempt_billed_seconds = amount
+    job.billed_seconds += delta
+    return delta
+
+
 def parse_int(value, default: int = 0) -> int:
     try:
         return int(value or default)
@@ -29,14 +78,15 @@ def parse_int(value, default: int = 0) -> int:
 
 
 async def release_call_resources(job: CallJob):
-    """Idempotently release Redis capacity and minimum-minute reservations."""
+    """Idempotently release Redis capacity and prepaid-call reservations."""
     await release_call_slot(job.operator_id, job.id)
     await release_quota_reservation(job.operator_id, job.id)
 
 
 def apply_call_outcome(job: CallJob, *, duration_seconds: int | None = None,
                        billed_duration_seconds: int | None = None,
-                       hangup_cause: str = "", now: datetime | None = None) -> bool:
+                       hangup_cause: str = "", now: datetime | None = None,
+                       call_uuid: str | None = None) -> bool:
     """Apply a terminal telephony outcome to an active job.
 
     Returns True when a state transition was applied. Retries are represented by
@@ -54,11 +104,12 @@ def apply_call_outcome(job: CallJob, *, duration_seconds: int | None = None,
         # Plivo's Duration is answer duration even when the media stream failed.
         # Only the stream-equipped leg counts as a feedback conversation.
         job.connected_seconds = max(job.connected_seconds, duration)
-    if billed_duration_seconds:
-        job.billed_seconds = max(job.billed_seconds, billed_duration_seconds)
-    elif job.connected_seconds and not job.billed_seconds:
-        # FleetVoice's plan accounting uses a one-minute minimum per connected call.
-        job.billed_seconds = max(job.connected_seconds, 60)
+    record_billed_usage(
+        job,
+        duration_seconds=duration,
+        billed_duration_seconds=billed_duration_seconds or 0,
+        call_uuid=call_uuid,
+    )
 
     connected = job.connected_seconds
     normalized = normalize_cause(hangup_cause)

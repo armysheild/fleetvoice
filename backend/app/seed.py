@@ -10,8 +10,9 @@ import struct
 from datetime import datetime, timedelta, timezone
 
 from .database import SessionLocal
-from .models import (Bus, CallJob, CallReview, CallStatus, Operator, PlanTier, RoutingMode, User, UserRole,
-                     Sentiment, TriggerReason, Trip)
+from .models import (PLAN_QUOTAS, Bus, CallJob, CallReview, CallStatus, Operator,
+                     PlanTier, RoutingMode, User, UserRole, Sentiment, TriggerReason,
+                     Trip)
 from .redis_client import save_transcript
 from .storage import put_recording
 from .voice.recorder import BYTES_PER_FRAME, SAMPLE_RATE
@@ -185,7 +186,8 @@ async def seed():
             name="Humsafar Travels", slug="humsafar-travels",
             routing_mode=RoutingMode.ALL_VOICE,
             caller_id_pool=["+912071204801", "+912071204802", "+912071204803"],
-            max_cps=3, max_concurrency=50, monthly_minute_quota=5000,
+            max_cps=3, max_concurrency=50, monthly_minute_quota=PLAN_QUOTAS[PlanTier.STARTER],
+            minute_credit_seconds=PLAN_QUOTAS[PlanTier.STARTER] * 60,
             plan_tier=PlanTier.STARTER,
             escalation_webhook_url="https://webhook.site/humsafar-escalations",
             escalation_phone="+919876543210",

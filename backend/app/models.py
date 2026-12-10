@@ -31,25 +31,30 @@ class UserRole(str, enum.Enum):
 
 
 class PlanTier(str, enum.Enum):
-    TRIAL = "TRIAL"          # 200 free minutes
-    STARTER = "STARTER"      # 5,000 min/month
-    GROWTH = "GROWTH"        # 20,000 min/month
-    ENTERPRISE = "ENTERPRISE"  # custom
+    TRIAL = "TRIAL"          # 50 free trial minutes
+    STARTER = "STARTER"      # 500 prepaid minutes
+    GROWTH = "GROWTH"        # 2,500 prepaid minutes
+    ENTERPRISE = "ENTERPRISE"  # 10,000 prepaid minutes
 
 
 PLAN_QUOTAS = {
-    PlanTier.TRIAL: 200,
-    PlanTier.STARTER: 5000,
-    PlanTier.GROWTH: 20000,
-    PlanTier.ENTERPRISE: 100000,
+    PlanTier.TRIAL: 50,
+    PlanTier.STARTER: 500,
+    PlanTier.GROWTH: 2500,
+    PlanTier.ENTERPRISE: 10000,
 }
 
+# Prepaid minute packs are deliberately priced at the public standard rate.
+# Enterprise procurement can negotiate volume terms offline, but self-serve
+# checkout never discounts below the sustainable rate floor.
 PLAN_PRICES_INR = {
     PlanTier.TRIAL: 0,
-    PlanTier.STARTER: 4999,
-    PlanTier.GROWTH: 14999,
-    PlanTier.ENTERPRISE: 49999,
+    PlanTier.STARTER: 1600,
+    PlanTier.GROWTH: 8000,
+    PlanTier.ENTERPRISE: 32000,
 }
+STANDARD_VOICE_RATE_PER_MINUTE_INR = 3.20
+MINIMUM_BILLABLE_SECONDS_PER_ANSWERED_CALL = 30
 
 
 class TriggerReason(str, enum.Enum):
@@ -102,7 +107,8 @@ class Operator(Base):
     caller_id_pool: Mapped[list] = mapped_column(JSONType, default=list)
     max_cps: Mapped[int] = mapped_column(sa.Integer, default=3)
     max_concurrency: Mapped[int] = mapped_column(sa.Integer, default=50)
-    monthly_minute_quota: Mapped[int] = mapped_column(sa.Integer, default=200)
+    monthly_minute_quota: Mapped[int] = mapped_column(sa.Integer, default=50)
+    minute_credit_seconds: Mapped[int] = mapped_column(sa.Integer, default=3000)
     escalation_webhook_url: Mapped[str | None] = mapped_column(sa.String(500), nullable=True)
     escalation_phone: Mapped[str | None] = mapped_column(sa.String(20), nullable=True)
     plan_tier: Mapped[PlanTier] = mapped_column(StrEnum(PlanTier), default=PlanTier.TRIAL)
@@ -185,6 +191,8 @@ class CallJob(Base):
     plivo_call_uuid: Mapped[str | None] = mapped_column(sa.String(100), nullable=True, index=True)
     connected_seconds: Mapped[int] = mapped_column(sa.Integer, default=0)
     billed_seconds: Mapped[int] = mapped_column(sa.Integer, default=0)
+    attempt_billed_seconds: Mapped[int] = mapped_column(sa.Integer, default=0)
+    billed_call_amounts: Mapped[dict] = mapped_column(sa.JSON, default=dict)
     recording_s3_key: Mapped[str | None] = mapped_column(sa.String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow, onupdate=utcnow)
