@@ -76,13 +76,13 @@ export default function SettingsPage() {
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <label className="mb-1 block text-xs uppercase tracking-wide text-slate-400">Max CPS (calls/sec)</label>
-                <input type="number" min={1} max={20} value={form.max_cps}
+                <input type="number" min={1} max={10} value={form.max_cps}
                   onChange={(e) => setForm({ ...form, max_cps: Number(e.target.value) })}
                   className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm" />
               </div>
               <div>
                 <label className="mb-1 block text-xs uppercase tracking-wide text-slate-400">Max Concurrent Calls</label>
-                <input type="number" min={1} max={500} value={form.max_concurrency}
+                <input type="number" min={1} max={200} value={form.max_concurrency}
                   onChange={(e) => setForm({ ...form, max_concurrency: Number(e.target.value) })}
                   className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm" />
               </div>
@@ -110,6 +110,16 @@ export default function SettingsPage() {
                 rash driving, lost luggage, safety threats or a 1-star rating are detected.
               </div>
             </div>
+            {op.escalation_webhook_secret && (
+              <div>
+                <label className="mb-1 block text-xs uppercase tracking-wide text-slate-400">Webhook signing secret</label>
+                <input readOnly value={op.escalation_webhook_secret}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-300" />
+                <div className="mt-1 text-xs text-slate-500">
+                  Verify X-FleetVoice-Signature as HMAC-SHA256(hex) of {"`timestamp.body`"} using this secret.
+                </div>
+              </div>
+            )}
             <div>
               <label className="mb-1 block text-xs uppercase tracking-wide text-slate-400">Supervisor escalation phone</label>
               <input value={form.escalation_phone}

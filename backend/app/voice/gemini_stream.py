@@ -1,4 +1,4 @@
-"""Sentence-chunked streaming LLM response generation using Gemini 2.5 Flash.
+"""Sentence-chunked streaming LLM response generation using Gemini Flash.
 
 The google-genai import is lazy so tests / local dev don't require the package
 or network. A client factory can be injected for testing.
@@ -36,7 +36,7 @@ def build_system_prompt(operator_name: str, passenger_name: str, route_name: str
 def _default_client_factory():
     from google import genai  # lazy import
     return genai.Client(api_key=settings.gemini_api_key,
-                        http_options={"api_version": "v1beta"})
+                        http_options={"api_version": "v1beta", "timeout": 15000})
 
 
 def split_sentences(buffer: str) -> tuple[list[str], str]:
@@ -68,14 +68,14 @@ async def stream_gemini_response(
     for turn in conversation:
         role = "user" if turn["speaker"] == "passenger" else "model"
         contents.append({"role": role, "parts": [{"text": turn["text"]}]})
-    if not contents or contents[-1]["role"] != "user":
-        # Gemini requires the final turn be a user turn
-        if not contents:
-            return
+    if not contents:
+        return
+    if contents[-1]["role"] != "user":
+        raise ValueError("conversation must end with a passenger turn")
 
-    # thinking disabled for sub-second voice latency; budget sized for complete 2-sentence replies
+    # Gemini 3 uses thinking_level; low keeps voice responses fast while remaining valid.
     config = {"system_instruction": system_prompt, "temperature": 0.6,
-              "max_output_tokens": 1024, "thinking_config": {"thinking_budget": 0}}
+              "max_output_tokens": 1024, "thinking_config": {"thinking_level": "LOW"}}
 
     async def _gen():
         # google-genai async streaming

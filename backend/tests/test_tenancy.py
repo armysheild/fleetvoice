@@ -196,16 +196,45 @@ async def test_billing_verify_signature(monkeypatch):
     async with client() as c:
         r = await signup(c, email="billing@fleet.in")
         token = r.json()["token"]
+        operator_id = r.json()["user"]["operator_id"]
 
         order_id, payment_id = "order_abc", "pay_xyz"
         good_sig = hmac_mod.new(b"secret123", f"{order_id}|{payment_id}".encode(), hashlib.sha256).hexdigest()
 
-        # bad signature rejected
+        from app.models import BillingPayment, PaymentStatus, PlanTier
+        async with SessionLocal() as db:
+            db.add(BillingPayment(
+                operator_id=operator_id, order_id=order_id, plan_tier=PlanTier.STARTER,
+                amount_paise=499900, currency="INR", status=PaymentStatus.CREATED,
+            ))
+            await db.commit()
+
+        import app.api.billing as billing_api
+        async def fake_rzp_get(path):
+            if path == f"/orders/{order_id}":
+                return {
+                    "id": order_id, "amount": 499900, "currency": "INR",
+                    "notes": {"operator_id": operator_id, "plan_tier": "STARTER"},
+                }
+            if path == f"/payments/{payment_id}":
+                return {
+                    "id": payment_id, "order_id": order_id, "amount": 499900,
+                    "currency": "INR", "status": "captured", "captured": True,
+                }
+            raise AssertionError(path)
+        monkeypatch.setattr(billing_api, "_rzp_get", fake_rzp_get)
+
+        # bad signature rejected before any gateway lookup or activation
         bad = await c.post("/api/v1/billing/verify", headers=auth(token), json={
             "order_id": order_id, "payment_id": payment_id, "signature": "deadbeef", "plan_tier": "STARTER"})
         assert bad.status_code == 400
 
-        # good signature activates the plan and lifts quota
+        # tier substitution is rejected even with a valid Razorpay checkout signature
+        substituted = await c.post("/api/v1/billing/verify", headers=auth(token), json={
+            "order_id": order_id, "payment_id": payment_id, "signature": good_sig, "plan_tier": "ENTERPRISE"})
+        assert substituted.status_code == 400
+
+        # correct order/payment metadata activates the purchased plan and lifts quota
         ok = await c.post("/api/v1/billing/verify", headers=auth(token), json={
             "order_id": order_id, "payment_id": payment_id, "signature": good_sig, "plan_tier": "STARTER"})
         assert ok.status_code == 200, ok.text

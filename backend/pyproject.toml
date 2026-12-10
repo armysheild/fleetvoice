@@ -19,6 +19,8 @@ dependencies = [
     "python-multipart>=0.0.9",
     "pyjwt>=2.8",
     "email-validator>=2.0",
+    "psycopg[binary]>=3.1",
+    "plivo>=4.63",
 ]
 
 [project.optional-dependencies]
@@ -30,7 +32,11 @@ dev = [
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
 
 [build-system]
 requires = ["setuptools>=68"]

@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest_asyncio  # noqa: E402
 import fakeredis.aioredis  # noqa: E402
 
+from app import models  # noqa: F401,E402  # register all tables before create_all
 from app.database import init_db  # noqa: E402
 from app.redis_client import set_redis  # noqa: E402
 

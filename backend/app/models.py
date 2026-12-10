@@ -78,6 +78,12 @@ class Sentiment(str, enum.Enum):
     URGENT = "URGENT"
 
 
+class PaymentStatus(str, enum.Enum):
+    CREATED = "CREATED"
+    CAPTURED = "CAPTURED"
+    FAILED = "FAILED"
+
+
 ISSUE_TAGS = [
     "AC_COOLING", "CLEANLINESS", "RASH_DRIVING", "STAFF_BEHAVIOR",
     "LATE_ARRIVAL", "LOST_LUGGAGE", "OVERCHARGING", "BOARDING_ISSUE", "NONE",
@@ -100,6 +106,7 @@ class Operator(Base):
     escalation_webhook_url: Mapped[str | None] = mapped_column(sa.String(500), nullable=True)
     escalation_phone: Mapped[str | None] = mapped_column(sa.String(20), nullable=True)
     plan_tier: Mapped[PlanTier] = mapped_column(StrEnum(PlanTier), default=PlanTier.TRIAL)
+    plan_expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     razorpay_customer_id: Mapped[str | None] = mapped_column(sa.String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
 
@@ -143,7 +150,7 @@ class Trip(Base):
     id: Mapped[str] = mapped_column(sa.String(36), primary_key=True, default=new_uuid)
     operator_id: Mapped[str] = mapped_column(sa.ForeignKey("operators.id"), index=True)
     bus_id: Mapped[str] = mapped_column(sa.ForeignKey("buses.id"), index=True)
-    external_trip_code: Mapped[str] = mapped_column(sa.String(100), default="")
+    external_trip_code: Mapped[str | None] = mapped_column(sa.String(100), nullable=True)
     route_name: Mapped[str] = mapped_column(sa.String(200), nullable=False)
     driver_name: Mapped[str] = mapped_column(sa.String(200), nullable=False)
     conductor_name: Mapped[str | None] = mapped_column(sa.String(200), nullable=True)
@@ -153,6 +160,10 @@ class Trip(Base):
     created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
 
     bus: Mapped[Bus] = relationship()
+
+    __table_args__ = (
+        sa.UniqueConstraint("operator_id", "external_trip_code", name="uq_trip_operator_external"),
+    )
 
 
 class CallJob(Base):
@@ -170,6 +181,7 @@ class CallJob(Base):
     status: Mapped[CallStatus] = mapped_column(StrEnum(CallStatus), default=CallStatus.QUEUED, index=True)
     attempt_count: Mapped[int] = mapped_column(sa.Integer, default=0)
     caller_id_used: Mapped[str | None] = mapped_column(sa.String(20), nullable=True)
+    media_stream_connected: Mapped[bool] = mapped_column(sa.Boolean, default=False)
     plivo_call_uuid: Mapped[str | None] = mapped_column(sa.String(100), nullable=True, index=True)
     connected_seconds: Mapped[int] = mapped_column(sa.Integer, default=0)
     billed_seconds: Mapped[int] = mapped_column(sa.Integer, default=0)
@@ -182,6 +194,7 @@ class CallJob(Base):
 
     __table_args__ = (
         sa.Index("ix_call_jobs_poll", "status", "scheduled_at"),
+        sa.UniqueConstraint("trip_id", "passenger_phone", name="uq_calljob_trip_passenger"),
     )
 
 
@@ -203,3 +216,22 @@ class CallReview(Base):
 
     call_job: Mapped[CallJob] = relationship(back_populates="review")
     bus: Mapped[Bus] = relationship()
+
+
+class BillingPayment(Base):
+    """Local idempotent record of a Razorpay order/payment lifecycle."""
+
+    __tablename__ = "billing_payments"
+
+    id: Mapped[str] = mapped_column(sa.String(36), primary_key=True, default=new_uuid)
+    operator_id: Mapped[str] = mapped_column(sa.ForeignKey("operators.id"), index=True)
+    order_id: Mapped[str] = mapped_column(sa.String(100), unique=True, nullable=False, index=True)
+    payment_id: Mapped[str | None] = mapped_column(sa.String(100), unique=True, nullable=True, index=True)
+    plan_tier: Mapped[PlanTier] = mapped_column(StrEnum(PlanTier), nullable=False)
+    amount_paise: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    currency: Mapped[str] = mapped_column(sa.String(8), default="INR")
+    status: Mapped[PaymentStatus] = mapped_column(StrEnum(PaymentStatus), default=PaymentStatus.CREATED)
+    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    operator: Mapped[Operator] = relationship()

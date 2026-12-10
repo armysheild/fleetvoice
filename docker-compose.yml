@@ -1,12 +1,13 @@
 services:
   postgres:
+    restart: unless-stopped
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: fleetvoice
       POSTGRES_PASSWORD: fleetvoice
       POSTGRES_DB: fleetvoice
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -16,92 +17,115 @@ services:
       retries: 10
 
   redis:
+    restart: unless-stopped
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
 
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
+  migrate:
+    build: ./backend
     environment:
-      MINIO_ROOT_USER: fleetvoice
-      MINIO_ROOT_PASSWORD: fleetvoice123
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    volumes:
-      - miniodata:/data
-
-  minio-init:
-    image: minio/mc:latest
+      DATABASE_URL: postgresql+asyncpg://fleetvoice:fleetvoice@postgres:5432/fleetvoice
     depends_on:
-      - minio
-    entrypoint: >
-      /bin/sh -c "
-      sleep 3;
-      mc alias set local http://minio:9000 fleetvoice fleetvoice123;
-      mc mb -p local/fleetvoice-recordings || true;
-      mc anonymous set download local/fleetvoice-recordings || true;
-      exit 0;
-      "
+      postgres:
+        condition: service_healthy
+    command: alembic upgrade head
 
   backend:
+    restart: unless-stopped
     build: ./backend
     environment:
       DATABASE_URL: postgresql+asyncpg://fleetvoice:fleetvoice@postgres:5432/fleetvoice
       REDIS_URL: redis://redis:6379/0
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
-      S3_ENDPOINT_URL: http://minio:9000
-      S3_ACCESS_KEY: fleetvoice
-      S3_SECRET_KEY: fleetvoice123
-      S3_BUCKET: fleetvoice-recordings
+      LOCAL_STORAGE_DIR: /app/data/recordings
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-}
+      S3_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_ENDPOINT_URL:-}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+      S3_BUCKET: ${S3_BUCKET:-fleetvoice-recordings}
       PLIVO_AUTH_ID: ${PLIVO_AUTH_ID:-}
       PLIVO_AUTH_TOKEN: ${PLIVO_AUTH_TOKEN:-}
       SARVAM_API_KEY: ${SARVAM_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+      WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
+      WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
+      WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
+      WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
+      WHATSAPP_TEMPLATE_NAME: ${WHATSAPP_TEMPLATE_NAME:-fleetvoice_feedback_request}
+      WHATSAPP_TEMPLATE_LANGUAGE: ${WHATSAPP_TEMPLATE_LANGUAGE:-en}
+      JWT_SECRET: ${JWT_SECRET:-}
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000}
       FLEETVOICE_WORKER: "0"
     ports:
       - "8000:8000"
+    volumes:
+      - recordingdata:/app/data/recordings
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
-      minio-init:
+      migrate:
         condition: service_completed_successfully
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
 
   worker:
+    restart: unless-stopped
     build: ./backend
     environment:
       DATABASE_URL: postgresql+asyncpg://fleetvoice:fleetvoice@postgres:5432/fleetvoice
       REDIS_URL: redis://redis:6379/0
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
-      S3_ENDPOINT_URL: http://minio:9000
-      S3_ACCESS_KEY: fleetvoice
-      S3_SECRET_KEY: fleetvoice123
-      S3_BUCKET: fleetvoice-recordings
+      LOCAL_STORAGE_DIR: /app/data/recordings
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-}
+      S3_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_ENDPOINT_URL:-}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+      S3_BUCKET: ${S3_BUCKET:-fleetvoice-recordings}
       PLIVO_AUTH_ID: ${PLIVO_AUTH_ID:-}
       PLIVO_AUTH_TOKEN: ${PLIVO_AUTH_TOKEN:-}
       SARVAM_API_KEY: ${SARVAM_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+      WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
+      WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
+      WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
+      WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
+      WHATSAPP_TEMPLATE_NAME: ${WHATSAPP_TEMPLATE_NAME:-fleetvoice_feedback_request}
+      WHATSAPP_TEMPLATE_LANGUAGE: ${WHATSAPP_TEMPLATE_LANGUAGE:-en}
+      JWT_SECRET: ${JWT_SECRET:-}
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000}
       FLEETVOICE_WORKER: "1"
+    volumes:
+      - recordingdata:/app/data/recordings
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     command: uvicorn app.main:app --host 0.0.0.0 --port 8001
 
   frontend:
-    build: ./frontend
-    environment:
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    restart: unless-stopped
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     ports:
       - "3000:3000"
     depends_on:
@@ -109,4 +133,4 @@ services:
 
 volumes:
   pgdata:
-  miniodata:
+  recordingdata:

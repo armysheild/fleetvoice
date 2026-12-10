@@ -9,7 +9,7 @@ import random
 import struct
 from datetime import datetime, timedelta, timezone
 
-from .database import SessionLocal, init_db
+from .database import SessionLocal
 from .models import (Bus, CallJob, CallReview, CallStatus, Operator, PlanTier, RoutingMode, User, UserRole,
                      Sentiment, TriggerReason, Trip)
 from .redis_client import save_transcript
@@ -171,7 +171,9 @@ def make_stereo_wav(transcript: list[tuple[str, str]]) -> bytes:
 
 
 async def seed():
-    await init_db()
+    from .config import settings
+    if settings.environment == "production":
+        raise RuntimeError("demo seed data is disabled when ENVIRONMENT=production")
     async with SessionLocal() as db:
         from sqlalchemy import select
         existing = (await db.execute(select(Operator).where(Operator.slug == "humsafar-travels"))).scalars().first()

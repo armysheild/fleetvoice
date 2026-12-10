@@ -19,6 +19,7 @@ interface Usage {
   minutes_remaining: number;
   estimated_cost_inr: number;
   quota_exhausted: boolean;
+  plan_expires_at?: string | null;
 }
 
 declare global {
@@ -108,6 +109,11 @@ export default function BillingPanel() {
           <div className={`h-2.5 rounded-full ${usage.usage_pct > 80 ? "bg-red-500" : "bg-emerald-500"}`}
             style={{ width: `${Math.min(100, usage.usage_pct)}%` }} />
         </div>
+        {usage.plan_expires_at && (
+          <div className="mt-1 text-xs text-slate-500">
+            Paid access renews monthly; current activation ends {new Date(usage.plan_expires_at).toLocaleDateString()}.
+          </div>
+        )}
         {usage.quota_exhausted && (
           <div className="mt-2 rounded-lg bg-red-900/30 px-3 py-2 text-sm text-red-300">
             Monthly minutes exhausted — outbound dialing is paused. Upgrade below to resume immediately.

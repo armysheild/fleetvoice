@@ -3,13 +3,14 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import cast, func, select, String
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import get_current_user
 from ..database import get_db
 from ..models import Bus, CallJob, CallReview, CallStatus, Operator, TriggerReason, Trip, User, UserRole
 from ..schemas import CallJobOut, CallReviewOut, QueueStatusCounts, TestCallRequest
+from ..redis_client import fixed_window_allow
 from ..storage import presigned_url
 
 log = logging.getLogger(__name__)
@@ -73,8 +74,7 @@ async def list_reviews(
          .join(Trip, CallJob.trip_id == Trip.id)
          .join(Bus, CallReview.bus_id == Bus.id)
          .where(CallReview.operator_id == user.operator_id)
-         .order_by(CallReview.created_at.desc())
-         .limit(limit).offset(offset))
+         .order_by(CallReview.created_at.desc()))
     if bus_number:
         q = q.where(Bus.bus_number.ilike(f"%{bus_number}%"))
     if route:
@@ -83,12 +83,16 @@ async def list_reviews(
         q = q.where(CallReview.sentiment == sentiment)
     if search:
         q = q.where(CallJob.passenger_name.ilike(f"%{search}%"))
+    if issue_tag:
+        if db.bind.dialect.name == "postgresql":
+            q = q.where(CallReview.issue_tags.contains([issue_tag]))
+        else:
+            q = q.where(cast(CallReview.issue_tags, String).like(f'%"{issue_tag}"%'))
+    q = q.limit(limit).offset(offset)
 
     rows = (await db.execute(q)).all()
     out = []
     for review, job, trip, bus in rows:
-        if issue_tag and issue_tag not in (review.issue_tags or []):
-            continue
         out.append(CallReviewOut(
             id=review.id, call_job_id=review.call_job_id, bus_id=review.bus_id,
             rating=review.rating, sentiment=review.sentiment.value,
@@ -117,6 +121,8 @@ async def test_call_now(payload: TestCallRequest,
     """Trigger an immediate real outbound test call to a supervisor's phone."""
     if user.role == UserRole.VIEWER:
         raise HTTPException(403, "viewers cannot place test calls")
+    if not await fixed_window_allow(f"test-call:{user.id}", limit=5, window_seconds=3600):
+        raise HTTPException(429, "test call rate limit exceeded (5 per hour)")
     operator = await db.get(Operator, user.operator_id)
     if not operator:
         raise HTTPException(404, "operator not found")
@@ -130,7 +136,7 @@ async def test_call_now(payload: TestCallRequest,
 
     now = datetime.now(timezone.utc)
     trip = Trip(
-        operator_id=operator.id, bus_id=bus.id, external_trip_code="MANUAL-TEST",
+        operator_id=operator.id, bus_id=bus.id, external_trip_code=None,
         route_name=payload.route_name, driver_name="Test Drive",
         scheduled_arrival=now, actual_arrival=now, delay_minutes=0,
     )

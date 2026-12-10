@@ -82,17 +82,18 @@ async def test_cps_limiter_window_expires():
     key = f"cps:{op}"
     members = await r.zrange(key, 0, -1, withscores=True)
     for member, score in members:
-        await r.zadd(key, {member: score - 2.0})
+        await r.zadd(key, {member: score - 2000})
     assert await acquire_cps_token(op, 1) is True
 
 
 async def test_concurrency_semaphore():
     op = "op-sem"
-    assert await acquire_call_slot(op, 2) is True
-    assert await acquire_call_slot(op, 2) is True
-    assert await acquire_call_slot(op, 2) is False  # at capacity
-    await release_call_slot(op)
-    assert await acquire_call_slot(op, 2) is True
+    assert await acquire_call_slot(op, 2, "job-1") is True
+    assert await acquire_call_slot(op, 2, "job-2") is True
+    assert await acquire_call_slot(op, 2, "job-3") is False  # at capacity
+    assert await acquire_call_slot(op, 2, "job-1") is True  # same job is idempotent
+    await release_call_slot(op, "job-1")
+    assert await acquire_call_slot(op, 2, "job-3") is True
 
 
 async def test_caller_id_round_robin():

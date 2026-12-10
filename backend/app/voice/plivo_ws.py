@@ -18,6 +18,7 @@ import base64
 import json
 import logging
 import time
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import WebSocket
@@ -153,19 +154,19 @@ class VoiceCallSession:
         self.pacer = OutboundPacer(self._send_audio_frame, self.recorder)
         await self.pacer.start()
 
-        self.stt = self.stt_factory(language=self.job.preferred_language)
+        tasks = []
         try:
-            await self.stt.connect()
-        except Exception as e:
-            log.error("STT connect failed for job %s: %s", self.call_job_id, e)
-            await self.ws.close()
-            return
+            self.stt = self.stt_factory(language=self.job.preferred_language)
+            try:
+                await self.stt.connect()
+            except Exception as e:
+                log.error("STT connect failed for job %s: %s", self.call_job_id, e)
+                return
 
-        tasks = [
-            asyncio.create_task(self._plivo_rx_loop()),
-            asyncio.create_task(self._stt_event_loop()),
-        ]
-        try:
+            tasks = [
+                asyncio.create_task(self._plivo_rx_loop()),
+                asyncio.create_task(self._stt_event_loop()),
+            ]
             await self._stopped.wait()
         finally:
             for t in tasks:
@@ -180,9 +181,10 @@ class VoiceCallSession:
             self.operator = await db.get(Operator, self.job.operator_id)
             self.trip = await db.get(Trip, self.job.trip_id)
             self.bus = await db.get(Bus, self.trip.bus_id) if self.trip else None
+            self.job.media_stream_connected = True
             if self.job.status in (CallStatus.DIALING, CallStatus.QUEUED):
                 self.job.status = CallStatus.IN_PROGRESS
-                await db.commit()
+            await db.commit()
 
     # ---------------- inbound loops ----------------
 
@@ -318,29 +320,36 @@ class VoiceCallSession:
         self._response_task = asyncio.create_task(self._respond(passenger_text, gen))
 
     async def _respond(self, passenger_text: str, generation: int):
-        try:
-            chunks = sentence_chunks(
-                self.transcript, self._system_prompt(),
-                client_factory=self.gemini_client_factory,
-            )
-            agent_text_parts = []
-            async for sentence in chunks:
-                if generation != self.generation or self._stopped.is_set():
-                    return
-                agent_text_parts.append(sentence)
-                ok = await self._speak_text(sentence, generation)
-                if not ok:
-                    return
+        agent_text_parts = []
+
+        def record_agent_text():
             full = " ".join(agent_text_parts).strip()
             if full:
                 self.transcript.append({
                     "speaker": "agent", "text": full, "timestamp_ms": self._elapsed_ms(),
                 })
-                if any(m in full.lower() for m in ("bye", "dhanyavaad", "thank you", "alvida")):
-                    await self.pacer.drain()
-                    self._stopped.set()
+            return full
+
+        try:
+            chunks = sentence_chunks(
+                self.transcript, self._system_prompt(),
+                client_factory=self.gemini_client_factory,
+            )
+            async for sentence in chunks:
+                if generation != self.generation or self._stopped.is_set():
+                    record_agent_text()  # preserve the interrupted context for extraction
+                    return
+                agent_text_parts.append(sentence)
+                ok = await self._speak_text(sentence, generation)
+                if not ok:
+                    record_agent_text()
+                    return
+            full = record_agent_text()
+            if full and any(m in full.lower() for m in GOODBYE_MARKERS):
+                await self.pacer.drain()
+                self._stopped.set()
         except asyncio.CancelledError:
-            pass
+            record_agent_text()
         except Exception as e:
             log.error("LLM response error for job %s: %s", self.call_job_id, e)
 
@@ -379,16 +388,23 @@ class VoiceCallSession:
         async with SessionLocal() as db:
             job = await db.get(CallJob, self.call_job_id)
             if job:
-                job.connected_seconds = connected_seconds
-                job.billed_seconds = max(connected_seconds, 60) if connected_seconds > 0 else 0
+                job.connected_seconds = max(job.connected_seconds, connected_seconds)
+                if connected_seconds > 0:
+                    job.billed_seconds = max(job.billed_seconds, max(connected_seconds, 60))
                 job.recording_s3_key = key
-                job.status = (CallStatus.COMPLETED if connected_seconds >= cfg.min_connected_seconds_for_review
-                              else CallStatus.SHORT_DROP)
+                job.updated_at = datetime.now(timezone.utc)
                 await db.commit()
 
         await save_transcript(self.call_job_id, self.transcript)
 
-        # trigger post-call extraction in-process
+        # The stream is over, so telephony capacity/quota reservations can be
+        # released idempotently even if the hangup callback is delayed or lost.
+        if self.job:
+            from ..workers.call_lifecycle import release_call_resources
+            await release_call_resources(self.job)
+
+        # trigger post-call extraction in-process; terminal retry/completion is
+        # owned by the signed hangup callback, not by this media finalizer.
         if connected_seconds >= cfg.min_connected_seconds_for_review:
             from ..workers.extractor import run_extraction
             asyncio.create_task(run_extraction(self.call_job_id))

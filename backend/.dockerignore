@@ -1,0 +1,12 @@
+.env
+*.env
+!.env.example
+data/
+recordings/
+*.db
+*.sqlite
+*.sqlite3
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/

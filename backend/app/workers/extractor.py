@@ -1,18 +1,27 @@
 """Post-call structured extraction and urgent escalation.
 
 Runs Gemini structured output over the saved transcript, persists a
-CallReview, and fires the operator escalation webhook for urgent cases.
+CallReview, and fires signed/retried operator escalation notifications.
 """
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
+import time
+import uuid
+from datetime import datetime, timezone
 
 import httpx
+from sqlalchemy.exc import IntegrityError
 
+from ..auth import JWT_SECRET
 from ..config import settings
 from ..database import SessionLocal
 from ..models import Bus, CallJob, CallReview, Operator, Sentiment, Trip
-from ..redis_client import load_transcript, release_call_slot
+from ..redis_client import (acquire_extraction_permit, clear_extraction_state,
+                            get_redis, load_transcript, release_extraction_permit,
+                            schedule_extraction_backoff)
 from ..schemas import ExtractedReview
 from ..storage import presigned_url
 
@@ -52,19 +61,18 @@ async def extract_with_gemini(transcript: list[dict], client_factory=None) -> Ex
         def client_factory():
             from google import genai  # lazy import
             return genai.Client(api_key=settings.gemini_api_key,
-                                http_options={"api_version": "v1beta"})
+                                http_options={"api_version": "v1beta", "timeout": 30000})
 
     client = client_factory()
     prompt = EXTRACTION_PROMPT.format(transcript=_format_transcript(transcript))
-    schema = ExtractedReview.model_json_schema()
-
     response = await client.aio.models.generate_content(
         model=settings.gemini_model,
         contents=prompt,
         config={
             "response_mime_type": "application/json",
-            "response_schema": schema,
+            "response_schema": ExtractedReview,
             "temperature": 0.1,
+            "thinking_config": {"thinking_level": "LOW"},
         },
     )
     data = json.loads(response.text)
@@ -81,11 +89,21 @@ def apply_extraction_heuristics(review: ExtractedReview) -> ExtractedReview:
 
 
 async def run_extraction(call_job_id: str, client_factory=None) -> bool:
+    """Extract with a distributed lock and vendor-failure backoff."""
+    if not await acquire_extraction_permit(call_job_id):
+        return False
+    try:
+        return await _run_extraction_locked(call_job_id, client_factory)
+    finally:
+        await release_extraction_permit(call_job_id)
+
+
+async def _run_extraction_locked(call_job_id: str, client_factory=None) -> bool:
     """Extract, persist review, escalate if urgent. Idempotent. Returns True if a review was written."""
     transcript = await load_transcript(call_job_id)
     if not transcript:
         log.warning("no transcript found for job %s; skipping extraction", call_job_id)
-        await release_call_slot_safe(call_job_id)
+        await schedule_extraction_backoff(call_job_id)
         return False
 
     async with SessionLocal() as db:
@@ -97,14 +115,13 @@ async def run_extraction(call_job_id: str, client_factory=None) -> bool:
             select(CallReview.id).where(CallReview.call_job_id == call_job_id)
         )).first()
         if existing:
-            await release_call_slot_safe(call_job_id)
             return False
 
         try:
             extracted = await extract_with_gemini(transcript, client_factory)
         except Exception as e:
             log.error("extraction failed for job %s: %s", call_job_id, e)
-            await release_call_slot_safe(call_job_id)
+            await schedule_extraction_backoff(call_job_id)
             return False
 
         extracted = apply_extraction_heuristics(extracted)
@@ -123,33 +140,137 @@ async def run_extraction(call_job_id: str, client_factory=None) -> bool:
             ai_summary=extracted.ai_summary,
         )
         db.add(review)
-        await db.commit()
+        try:
+            await db.commit()
+        except IntegrityError:
+            # Concurrent in-process trigger and backoff sweep may extract together;
+            # the unique call_job_id constraint makes the write idempotent.
+            await db.rollback()
+            return False
         await db.refresh(review)
+        await clear_extraction_state(call_job_id)
         log.info("review saved for job %s: rating=%s urgent=%s", call_job_id, review.rating, review.urgent_escalation)
 
     if extracted.urgent_escalation:
         await fire_escalation(job, trip, extracted, transcript)
-
-    await release_call_slot_safe(call_job_id)
     return True
 
 
-async def release_call_slot_safe(call_job_id: str):
-    """Free the operator concurrency slot when the call is fully done."""
-    async with SessionLocal() as db:
-        job = await db.get(CallJob, call_job_id)
-        if job:
-            await release_call_slot(job.operator_id)
+def escalation_signing_secret(operator_id: str) -> str:
+    """Per-tenant webhook signing secret derived from the stable platform JWT secret."""
+    return hmac.new(JWT_SECRET.encode(), f"escalation:{operator_id}".encode(), hashlib.sha256).hexdigest()
+
+
+def signed_body_and_headers(payload: dict, operator_id: str) -> tuple[bytes, dict[str, str]]:
+    body = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
+    timestamp = str(int(time.time()))
+    signed = f"{timestamp}.".encode() + body
+    signature = hmac.new(escalation_signing_secret(operator_id).encode(), signed, hashlib.sha256).hexdigest()
+    return body, {
+        "Content-Type": "application/json",
+        "X-FleetVoice-Timestamp": timestamp,
+        "X-FleetVoice-Signature": signature,
+    }
+
+
+ESCALATION_QUEUE_KEY = "escalation_retry_queue"
+
+
+async def enqueue_escalation_retry(operator_id: str, payload: dict, attempt: int = 1):
+    """Persist a failed urgent notification in Redis for delayed worker retries."""
+    delay = min(3600, 60 * (5 ** min(attempt - 1, 3)))
+    item = {
+        "id": uuid.uuid4().hex,
+        "operator_id": operator_id,
+        "payload": payload,
+        "attempt": attempt,
+    }
+    await get_redis().zadd(
+        ESCALATION_QUEUE_KEY,
+        {json.dumps(item, separators=(",", ":")): time.time() + delay},
+    )
+
+
+async def process_due_escalation_retries(limit: int = 20) -> int:
+    """Deliver due persisted escalation retries; successful removals are atomic enough
+    for a single/multi-worker fleet because only the worker that zrem's the member owns it."""
+    r = get_redis()
+    rows = await r.zrangebyscore(ESCALATION_QUEUE_KEY, 0, time.time(), start=0, num=limit)
+    processed = 0
+    for raw in rows:
+        if await r.zrem(ESCALATION_QUEUE_KEY, raw) != 1:
+            continue  # another worker owns this retry
+        try:
+            item = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        async with SessionLocal() as db:
+            operator = await db.get(Operator, item.get("operator_id", ""))
+        if not operator or not operator.escalation_webhook_url:
+            continue
+        processed += 1
+        delivered = await _post_escalation_webhook(operator, item["payload"], attempts=1)
+        if not delivered and item.get("attempt", 1) < 5:
+            await enqueue_escalation_retry(operator.id, item["payload"], item.get("attempt", 1) + 1)
+        elif not delivered:
+            log.error("escalation webhook permanently failed for operator %s", operator.id)
+    return processed
+
+
+async def _post_escalation_webhook(operator: Operator, payload: dict, attempts: int = 3) -> bool:
+    if not operator.escalation_webhook_url:
+        return False
+    body, headers = signed_body_and_headers(payload, operator.id)
+    async with httpx.AsyncClient(timeout=10) as client:
+        for attempt in range(attempts):
+            try:
+                resp = await client.post(operator.escalation_webhook_url, content=body, headers=headers)
+                if 200 <= resp.status_code < 300:
+                    log.info("escalation webhook delivered for operator %s", operator.id)
+                    return True
+                log.warning("escalation webhook attempt %s got HTTP %s", attempt + 1, resp.status_code)
+            except Exception as e:
+                log.warning("escalation webhook attempt %s failed: %s", attempt + 1, e)
+            if attempt < attempts - 1:
+                await asyncio.sleep(2 ** attempt)
+    log.error("escalation webhook delivery failed for operator %s", operator.id)
+    return False
+
+
+async def _send_escalation_sms(operator: Operator, payload: dict) -> bool:
+    """Use the configured escalation phone as a Plivo SMS backup notification."""
+    if not operator.escalation_phone or not operator.caller_id_pool:
+        return False
+    if not (settings.plivo_auth_id and settings.plivo_auth_token):
+        return False
+    text = (f"URGENT FleetVoice escalation: {payload['passenger_name']} rated "
+            f"{payload['rating']}/5 on {payload.get('route_name') or 'trip'}. "
+            f"Issues: {', '.join(payload.get('issue_tags') or [])}. Summary: {payload.get('summary', '')[:220]}")
+    url = f"{settings.plivo_api_base}/Account/{settings.plivo_auth_id}/Message/"
+    try:
+        async with httpx.AsyncClient(auth=(settings.plivo_auth_id, settings.plivo_auth_token), timeout=10) as client:
+            resp = await client.post(url, json={
+                "src": operator.caller_id_pool[0],
+                "dst": operator.escalation_phone,
+                "text": text,
+            })
+        if resp.status_code < 400:
+            log.info("escalation SMS sent for operator %s", operator.id)
+            return True
+        log.error("escalation SMS failed with HTTP %s", resp.status_code)
+    except Exception as e:
+        log.error("escalation SMS failed: %s", e)
+    return False
 
 
 async def fire_escalation(job: CallJob, trip: Trip | None, extracted: ExtractedReview,
                           transcript: list[dict]):
-    """POST an urgent escalation payload to the operator webhook."""
+    """POST a signed urgent escalation payload and send SMS backup when configured."""
     async with SessionLocal() as db:
         operator = await db.get(Operator, job.operator_id)
         bus = await db.get(Bus, trip.bus_id) if trip else None
-    if not operator or not operator.escalation_webhook_url:
-        log.warning("urgent escalation for job %s but no webhook configured", job.id)
+    if not operator or not (operator.escalation_webhook_url or operator.escalation_phone):
+        log.warning("urgent escalation for job %s but no escalation channel configured", job.id)
         return
 
     recording_url = presigned_url(job.recording_s3_key) if job.recording_s3_key else None
@@ -165,13 +286,12 @@ async def fire_escalation(job: CallJob, trip: Trip | None, extracted: ExtractedR
         "summary": extracted.ai_summary,
         "recording_url": recording_url,
         "call_job_id": job.id,
+        "operator_id": operator.id,
     }
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            resp = await client.post(operator.escalation_webhook_url, json=payload)
-            log.info("escalation webhook for job %s -> %s", job.id, resp.status_code)
-    except Exception as e:
-        log.error("escalation webhook failed for job %s: %s", job.id, e)
+    delivered = await _post_escalation_webhook(operator, payload)
+    if not delivered and operator.escalation_webhook_url:
+        await enqueue_escalation_retry(operator.id, payload)
+    await _send_escalation_sms(operator, payload)
 
 
 async def extraction_loop(poll_seconds: float = 5.0, stop_event: asyncio.Event | None = None):
@@ -182,17 +302,16 @@ async def extraction_loop(poll_seconds: float = 5.0, stop_event: asyncio.Event |
     log.info("extraction loop started")
     while stop_event is None or not stop_event.is_set():
         try:
+            await process_due_escalation_retries()
             async with SessionLocal() as db:
+                has_review = select(CallReview.id).where(CallReview.call_job_id == CallJob.id).exists()
                 rows = (await db.execute(
-                    select(CallJob).where(CallJob.status == CallStatus.COMPLETED).limit(50)
+                    select(CallJob).where(
+                        CallJob.status == CallStatus.COMPLETED,
+                        ~has_review,
+                    ).order_by(CallJob.updated_at).limit(50)
                 )).scalars().all()
-                pending = []
-                for job in rows:
-                    has = (await db.execute(
-                        select(CallReview.id).where(CallReview.call_job_id == job.id)
-                    )).first()
-                    if not has:
-                        pending.append(job.id)
+                pending = [job.id for job in rows]
             for job_id in pending:
                 await run_extraction(job_id)
         except Exception as e:

@@ -1,13 +1,15 @@
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import create_token, get_current_user, hash_password, slugify, verify_password
 from ..database import get_db
 from ..models import PLAN_QUOTAS, Operator, PlanTier, RoutingMode, User, UserRole
+from ..redis_client import fixed_window_allow
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
@@ -48,8 +50,11 @@ def _user_out(user: User, operator: Operator) -> UserOut:
 
 
 @router.post("/signup", response_model=TokenResponse)
-async def signup(payload: SignupRequest, db: AsyncSession = Depends(get_db)):
+async def signup(payload: SignupRequest, request: Request, db: AsyncSession = Depends(get_db)):
     """Create a new operator tenant + owner account (starts on the free TRIAL plan)."""
+    ip = request.client.host if request.client else "unknown"
+    if not await fixed_window_allow(f"signup:{ip}", limit=5, window_seconds=3600):
+        raise HTTPException(429, "too many signup attempts")
     existing = (await db.execute(select(User).where(User.email == payload.email.lower()))).scalars().first()
     if existing:
         raise HTTPException(409, "an account with this email already exists")
@@ -81,14 +86,21 @@ async def signup(payload: SignupRequest, db: AsyncSession = Depends(get_db)):
         role=UserRole.OWNER,
     )
     db.add(user)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "account or operator already exists")
     await db.refresh(user)
     log.info("new tenant signup: %s (%s)", operator.name, slug)
     return TokenResponse(token=create_token(user), user=_user_out(user, operator))
 
 
 @router.post("/login", response_model=TokenResponse)
-async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
+async def login(payload: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    ip = request.client.host if request.client else "unknown"
+    if not await fixed_window_allow(f"login:{payload.email.lower()}:{ip}", limit=10, window_seconds=300):
+        raise HTTPException(429, "too many login attempts; try again later")
     user = (await db.execute(select(User).where(User.email == payload.email.lower()))).scalars().first()
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(401, "invalid email or password")
@@ -129,6 +141,10 @@ async def invite_teammate(payload: InviteRequest, user: User = Depends(get_curre
         role=role,
     )
     db.add(member)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "email already registered")
     operator = await db.get(Operator, user.operator_id)
     return _user_out(member, operator)

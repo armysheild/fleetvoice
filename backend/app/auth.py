@@ -19,6 +19,8 @@ from .models import Operator, User, UserRole
 
 # In production JWT_SECRET must come from env; the random fallback is dev-only
 # (tokens simply invalidate on restart).
+if settings.environment == "production" and not (settings.jwt_secret or os.environ.get("JWT_SECRET")):
+    raise RuntimeError("JWT_SECRET must be configured when ENVIRONMENT=production")
 JWT_SECRET = settings.jwt_secret or os.environ.get("JWT_SECRET") or secrets.token_hex(32)
 JWT_ALGORITHM = "HS256"
 JWT_TTL_HOURS = 72

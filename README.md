@@ -48,21 +48,20 @@ FleetVoice is a **multi-tenant SaaS**. Every operator (bus fleet company) is an 
 
 ### Security posture
 - PBKDF2-SHA256 (260k iterations) password hashing, HS256 JWT sessions (72h)
-- Plivo webhooks verified with `X-Plivo-Signature-V2` HMAC when auth token is configured
-- Razorpay payment verification (`order_id|payment_id` HMAC) + webhook signature verification
+- Plivo webhooks and audio-stream WebSocket upgrades verified with Plivo V3 signatures (`X-Plivo-Signature-V3`); production rejects unsigned/invalid callbacks
+- Razorpay checkout verification validates signature plus server-fetched captured amount/currency/order/tenant; webhook signatures are mandatory and payments are replay-protected
 - Tenant isolation enforced at the dependency-injection layer, not by convention
+- Passenger recordings are private: expiring S3 presigned URLs or HMAC-signed local media URLs
 
 ## Quick start (Docker Compose)
 
 ```bash
-cp .env.example .env   # fill in PLIVO_AUTH_ID/TOKEN, SARVAM_API_KEY, GEMINI_API_KEY
-docker compose up --build -d
-docker compose exec backend alembic upgrade head
-docker compose exec backend python -m app.seed
-docker compose exec backend pytest -v
+cp .env.example .env   # fill in PLIVO_AUTH_ID/TOKEN, SARVAM_API_KEY, GEMINI_API_KEY, JWT_SECRET
+docker compose up --build -d     # the migrate service runs Alembic automatically
+docker compose exec backend python -m app.seed   # optional demo data; disabled in production
 ```
 
-Dashboard: http://localhost:3000 · API: http://localhost:8000/docs · MinIO console: http://localhost:9001
+Dashboard: http://localhost:3000 · API: http://localhost:8000/docs · recordings use a private shared local volume by default (external S3 is optional)
 
 > **Note**: `PUBLIC_BASE_URL` must be publicly reachable for real Plivo calls (use `ngrok http 8000` in dev). Without vendor keys the platform runs fully but vendor integrations simply won't connect — all tests run against in-process mock vendor servers.
 
@@ -71,9 +70,10 @@ Dashboard: http://localhost:3000 · API: http://localhost:8000/docs · MinIO con
 ```bash
 cd backend
 pip install -e ".[dev]"  # or: pip install fastapi uvicorn sqlalchemy aiosqlite ...
-python -m pytest tests/ -v          # 19 tests: codec, TRAI windows, CPS pacing, full mocked call flow
-python -m app.seed                  # seeds into sqlite + local disk storage
-uvicorn app.main:app --reload       # API on :8000
+alembic upgrade head                # schema migrations are mandatory
+python -m pytest tests/ -q          # codec, TRAI windows, pacing, security, billing, full mocked call flow
+python -m app.seed                  # optional demo data in sqlite + local disk storage
+FLEETVOICE_WORKER=1 uvicorn app.main:app --reload  # API + local dialer/extractor on :8000
 
 cd frontend
 npm install && npm run dev          # dashboard on :3000
@@ -92,7 +92,7 @@ npm install && npm run dev          # dashboard on :3000
 | `POST /api/v1/webhooks/plivo/answer` | Plivo answer XML → bidirectional stream |
 | `POST /api/v1/webhooks/plivo/hangup` | hangup callback + retry logic |
 | `POST /api/v1/webhooks/whatsapp/reply` | hybrid-mode rating replies |
-| `GET/PATCH /api/v1/operators/{slug}` | tenant settings |
+| `GET/PATCH /api/v1/operators/me` | tenant settings |
 | `WS /ws/call/{call_job_id}` | bidirectional telephony audio stream |
 
 ## TRAI compliance design
@@ -104,3 +104,13 @@ npm install && npm run dev          # dashboard on :3000
 ## Repository layout
 
 See `backend/app/` (FastAPI, SQLAlchemy, voice pipeline, workers) and `frontend/src/` (Next.js App Router dashboard). Tests in `backend/tests/` run entirely against in-process mock Plivo/Sarvam/Gemini servers — no vendor keys needed for CI.
+
+## Production configuration checklist
+
+1. Set `ENVIRONMENT=production`, a strong `JWT_SECRET`, HTTPS `PUBLIC_BASE_URL`, exact frontend origins in `CORS_ALLOWED_ORIGINS`, PostgreSQL `DATABASE_URL`, and shared Redis. Production startup fails fast if core Plivo/Sarvam/Gemini configuration is missing or SQLite is selected.
+2. Provision real Plivo caller-ID numbers and put them in **Settings → Caller ID Pool**. The Plivo account API can authenticate even when no numbers are rented, but outbound calls require at least one number.
+3. Expose only the backend/frontend through a TLS reverse proxy. Compose binds PostgreSQL and Redis to localhost; do not publish them publicly. Recordings are stored in the private compose volume by default, or configure external private S3 with `S3_ENDPOINT_URL` and related settings.
+4. Configure Razorpay webhooks for `payment.captured`, `order.paid`, and `payment.failed` at `POST /api/v1/billing/webhook` with `RAZORPAY_WEBHOOK_SECRET`. Each captured order activates the purchased tier for 30 days; expired paid tiers automatically fall back to TRIAL instead of receiving perpetual monthly quota.
+5. Hybrid WhatsApp mode requires a Meta Cloud API access token, phone-number id, app secret, verify token, and an approved template. The current sender supplies four body parameters in this order: passenger first name, operator name, route, bus number; the template should ask the passenger to reply with a 1–5 rating. Replies are signature-verified. If no reply arrives within `WHATSAPP_RESPONSE_TIMEOUT_MINUTES` (default 120), the passenger falls back to voice. Replies that cannot be uniquely attributed to one tenant/job are ignored rather than risking cross-tenant mutation.
+6. Urgent escalation webhooks are signed. Receivers should verify `X-FleetVoice-Signature` as hex HMAC-SHA256 of `timestamp + "." + raw_body` using the tenant secret displayed in Settings, and reject old timestamps.
+7. Minutes are enforced before dialing using short-lived maximum-call reservations (default 120 seconds because the hard call cap is 65 seconds), then settled from actual billed duration. This prevents concurrent calls from overshooting plan quota.

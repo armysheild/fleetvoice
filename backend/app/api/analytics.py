@@ -10,6 +10,7 @@ from ..database import get_db
 from ..models import (PLAN_PRICES_INR, Bus, CallJob, CallReview, CallStatus, Operator,
                       Sentiment, Trip, User)
 from ..schemas import BusLeaderboardRow, DailyTrendPoint, IssueTagCount, OverviewMetrics
+from ..workers.dialer import cycle_billed_seconds
 
 router = APIRouter(prefix="/api/v1/analytics", tags=["analytics"])
 
@@ -39,9 +40,7 @@ async def overview(user: User = Depends(get_current_user), db: AsyncSession = De
         CallReview.operator_id == oid
     ))).scalar()
 
-    billed = (await db.execute(select(func.coalesce(func.sum(CallJob.billed_seconds), 0)).where(
-        CallJob.operator_id == oid
-    ))).scalar() or 0
+    billed = await cycle_billed_seconds(db, operator)
     minutes_used = round(billed / 60.0, 1)
 
     urgent = (await db.execute(select(func.count(CallReview.id)).where(
@@ -71,9 +70,7 @@ async def usage(user: User = Depends(get_current_user), db: AsyncSession = Depen
     now = datetime.now(timezone.utc)
     cycle_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
-    billed = (await db.execute(select(func.coalesce(func.sum(CallJob.billed_seconds), 0)).where(
-        CallJob.operator_id == operator.id, CallJob.created_at >= cycle_start,
-    ))).scalar() or 0
+    billed = await cycle_billed_seconds(db, operator)
     minutes = round(billed / 60.0, 1)
     quota = operator.monthly_minute_quota
 
@@ -86,6 +83,7 @@ async def usage(user: User = Depends(get_current_user), db: AsyncSession = Depen
         "minutes_remaining": max(0.0, round(quota - minutes, 1)),
         "estimated_cost_inr": round(minutes * COST_PER_MINUTE_INR, 2),
         "cycle_start": cycle_start.isoformat(),
+        "plan_expires_at": operator.plan_expires_at.isoformat() if operator.plan_expires_at else None,
         "quota_exhausted": minutes >= quota,
     }
 

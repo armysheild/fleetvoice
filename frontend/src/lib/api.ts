@@ -49,7 +49,10 @@ export async function apiPatch<T>(path: string, body: unknown): Promise<T> {
     body: JSON.stringify(body),
   });
   handleAuthFailure(res);
-  if (!res.ok) throw new Error(`PATCH ${path} -> ${res.status}`);
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}));
+    throw new Error(detail.detail || `PATCH ${path} -> ${res.status}`);
+  }
   return res.json();
 }
 
@@ -152,4 +155,5 @@ export interface OperatorOut {
   monthly_minute_quota: number;
   escalation_webhook_url: string | null;
   escalation_phone: string | null;
+  escalation_webhook_secret?: string | null;
 }

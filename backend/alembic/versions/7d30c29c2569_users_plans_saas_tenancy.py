@@ -31,7 +31,7 @@ def upgrade() -> None:
     )
     op.create_index(op.f('ix_users_email'), 'users', ['email'], unique=True)
     op.create_index(op.f('ix_users_operator_id'), 'users', ['operator_id'], unique=False)
-    op.add_column('operators', sa.Column('plan_tier', sa.Enum('TRIAL', 'STARTER', 'GROWTH', 'ENTERPRISE', name='plantier', native_enum=False, length=64), nullable=False))
+    op.add_column('operators', sa.Column('plan_tier', sa.Enum('TRIAL', 'STARTER', 'GROWTH', 'ENTERPRISE', name='plantier', native_enum=False, length=64), nullable=False, server_default='TRIAL'))
     op.add_column('operators', sa.Column('razorpay_customer_id', sa.String(length=100), nullable=True))
     # ### end Alembic commands ###
 

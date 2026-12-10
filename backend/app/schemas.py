@@ -1,27 +1,33 @@
 from datetime import datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 # ---------- Ingestion ----------
 
 class PassengerIn(BaseModel):
-    passenger_name: str
-    passenger_phone: str
-    seat_number: Optional[str] = None
-    preferred_language: str = "hi-IN"
+    passenger_name: str = Field(min_length=1, max_length=200)
+    passenger_phone: str = Field(min_length=8, max_length=20)
+    seat_number: Optional[str] = Field(default=None, max_length=10)
+    preferred_language: str = Field(default="hi-IN", pattern=r"^[a-z]{2,3}-[A-Z]{2}$", max_length=10)
+
+    @field_validator("passenger_phone")
+    @classmethod
+    def _phone(cls, value: str) -> str:
+        from .phone import normalize_phone
+        return normalize_phone(value)
 
 
 class ManifestIngest(BaseModel):
-    bus_number: str
-    route_name: str
-    driver_name: str
-    conductor_name: Optional[str] = None
-    external_trip_code: str = ""
+    bus_number: str = Field(min_length=1, max_length=30)
+    route_name: str = Field(min_length=1, max_length=200)
+    driver_name: str = Field(min_length=1, max_length=200)
+    conductor_name: Optional[str] = Field(default=None, max_length=200)
+    external_trip_code: str = Field(default="", max_length=100)
     scheduled_arrival: datetime
     actual_arrival: datetime
-    passengers: list[PassengerIn]
+    passengers: list[PassengerIn] = Field(min_length=1, max_length=500)
 
 
 class IngestResult(BaseModel):
@@ -53,10 +59,16 @@ class CallJobOut(BaseModel):
 
 
 class TestCallRequest(BaseModel):
-    passenger_name: str
-    passenger_phone: str
-    route_name: str
-    bus_number: str
+    passenger_name: str = Field(min_length=1, max_length=200)
+    passenger_phone: str = Field(min_length=8, max_length=20)
+    route_name: str = Field(min_length=1, max_length=200)
+    bus_number: str = Field(min_length=1, max_length=30)
+
+    @field_validator("passenger_phone")
+    @classmethod
+    def _phone(cls, value: str) -> str:
+        from .phone import normalize_phone
+        return normalize_phone(value)
 
 
 class CallReviewOut(BaseModel):
@@ -93,18 +105,42 @@ class OperatorOut(BaseModel):
     monthly_minute_quota: int
     escalation_webhook_url: Optional[str]
     escalation_phone: Optional[str]
+    escalation_webhook_secret: Optional[str] = None
 
     model_config = {"from_attributes": True}
 
 
 class OperatorUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+
     routing_mode: Optional[str] = None
-    caller_id_pool: Optional[list[str]] = None
-    max_cps: Optional[int] = None
-    max_concurrency: Optional[int] = None
-    monthly_minute_quota: Optional[int] = None
-    escalation_webhook_url: Optional[str] = None
-    escalation_phone: Optional[str] = None
+    caller_id_pool: Optional[list[str]] = Field(default=None, max_length=20)
+    max_cps: Optional[int] = Field(default=None, ge=1, le=10)
+    max_concurrency: Optional[int] = Field(default=None, ge=1, le=200)
+    escalation_webhook_url: Optional[str] = Field(default=None, max_length=500)
+    escalation_phone: Optional[str] = Field(default=None, max_length=20)
+
+    @field_validator("caller_id_pool")
+    @classmethod
+    def _caller_ids(cls, value):
+        if value is None:
+            return value
+        from .phone import normalize_phone
+        return [normalize_phone(v) for v in value]
+
+    @field_validator("escalation_phone")
+    @classmethod
+    def _escalation_phone(cls, value):
+        if value in (None, ""):
+            return None
+        from .phone import normalize_phone
+        return normalize_phone(value)
+
+    @field_validator("escalation_webhook_url")
+    @classmethod
+    def _webhook(cls, value):
+        from .validation import validate_webhook_url
+        return validate_webhook_url(value)
 
 
 # ---------- LLM extraction schema ----------

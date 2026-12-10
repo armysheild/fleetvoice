@@ -16,6 +16,7 @@ import wave
 from datetime import datetime, timezone
 
 import pytest
+import httpx
 import uvicorn
 import websockets
 
@@ -200,6 +201,15 @@ async def test_full_voice_pipeline(monkeypatch, tmp_path):
             await asyncio.sleep(3.0)
             await plivo.send(json.dumps({"event": "stop"}))
             await asyncio.sleep(1.5)
+
+        # Plivo's signed hangup callback owns the terminal state; signature validation
+        # is bypassed here only because test settings have no Plivo auth token.
+        async with httpx.AsyncClient() as http:
+            resp = await http.post(
+                f"http://127.0.0.1:{APP_PORT}/api/v1/webhooks/plivo/hangup?call_job_id={job_id}",
+                data={"Duration": "12", "BillDuration": "60", "HangupCause": "NORMAL_CLEARING"},
+            )
+            assert resp.status_code == 200, resp.text
 
         # ---- verify post-call state ----
         async with SessionLocal() as db:
