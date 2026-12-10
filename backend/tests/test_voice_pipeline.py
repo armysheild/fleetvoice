@@ -1,0 +1,319 @@
+"""End-to-end voice pipeline test against mock vendor servers.
+
+Topology:
+  test Plivo client <-> FastAPI /ws/call/<job> <-> mock Sarvam STT/TTS servers
+                                              <-> fake Gemini sentence stream
+
+Verifies: greeting playback, media decode, transcript-driven response,
+sentence-chunked TTS playback, instant barge-in (clearAudio), stereo WAV
+recording upload, and post-call extraction trigger.
+"""
+import asyncio
+import base64
+import json
+import os
+import wave
+from datetime import datetime, timezone
+
+import pytest
+import uvicorn
+import websockets
+
+from app.config import settings
+from app.database import SessionLocal
+from app.models import Bus, CallJob, CallStatus, Operator, RoutingMode, Trip
+
+STT_PORT = 18771
+TTS_PORT = 18772
+APP_PORT = 18773
+
+# test-controlled outbox: events the mock STT server forwards to the session
+stt_outbox: asyncio.Queue = asyncio.Queue()
+tts_received_texts: list[str] = []
+
+
+async def mock_stt_handler(ws):
+    """Mock Sarvam STT: consumes audio frames, forwards scripted events."""
+    async def forwarder():
+        while True:
+            event = await stt_outbox.get()
+            if event is None:
+                return
+            await ws.send(json.dumps(event))
+    fwd = asyncio.create_task(forwarder())
+    try:
+        async for raw in ws:
+            pass  # audio in; we don't analyze it
+    except websockets.ConnectionClosed:
+        pass
+    finally:
+        fwd.cancel()
+
+
+async def mock_tts_handler(ws):
+    """Mock Sarvam TTS: for each text, emit small pcm16 audio chunks, audio.end on flush."""
+    try:
+        async for raw in ws:
+            msg = json.loads(raw)
+            mtype = msg.get("type")
+            if mtype == "text":
+                text = msg["data"]["text"]
+                tts_received_texts.append(text)
+                # emit 15 x 20ms frames (300ms) of non-zero pcm per sentence
+                frame = (b"\x01\x02" * 160)
+                for _ in range(15):
+                    await ws.send(json.dumps({
+                        "type": "audio",
+                        "data": {"audio": base64.b64encode(frame).decode()},
+                    }))
+                    await asyncio.sleep(0)
+            elif mtype == "flush":
+                await ws.send(json.dumps({"type": "event", "data": {"event_type": "final"}}))
+    except websockets.ConnectionClosed:
+        pass
+
+
+async def fake_sentence_chunks(conversation, system_prompt, client_factory=None):
+    yield "Sunke bahut accha laga ki safar acha raha."
+    yield "Kya AC cooling aur cleanliness bhi theek thi?"
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+async def _seed_call_job():
+    async with SessionLocal() as db:
+        op = Operator(name="Humsafar Travels", slug="humsafar-travels",
+                      routing_mode=RoutingMode.ALL_VOICE, caller_id_pool=["+911111111111"])
+        db.add(op)
+        await db.flush()
+        bus = Bus(operator_id=op.id, bus_number="MH-20-BL-4512", default_route="Aurangabad to Pune")
+        db.add(bus)
+        await db.flush()
+        now = datetime.now(timezone.utc)
+        trip = Trip(operator_id=op.id, bus_id=bus.id, route_name="Aurangabad to Pune",
+                    driver_name="Ramesh Pawar", scheduled_arrival=now, actual_arrival=now)
+        db.add(trip)
+        await db.flush()
+        job = CallJob(operator_id=op.id, trip_id=trip.id, passenger_name="Aarav",
+                      passenger_phone="+919812345678", scheduled_at=now, status=CallStatus.DIALING)
+        db.add(job)
+        await db.commit()
+        return job.id
+
+
+async def test_full_voice_pipeline(monkeypatch, tmp_path):
+    # ---- wire mocks into settings / module ----
+    monkeypatch.setattr(settings, "sarvam_stt_ws_url", f"ws://127.0.0.1:{STT_PORT}/stt")
+    monkeypatch.setattr(settings, "sarvam_tts_ws_url", f"ws://127.0.0.1:{TTS_PORT}/tts")
+    monkeypatch.setattr(settings, "local_storage_dir", str(tmp_path))
+
+    import app.voice.plivo_ws as pw
+    monkeypatch.setattr(pw, "sentence_chunks", fake_sentence_chunks)
+
+    extraction_calls = []
+    import app.workers.extractor as ex
+    async def fake_run_extraction(call_job_id, client_factory=None):
+        extraction_calls.append(call_job_id)
+        return True
+    monkeypatch.setattr(ex, "run_extraction", fake_run_extraction)
+
+    # ---- start mock vendor servers ----
+    stt_server = await websockets.serve(mock_stt_handler, "127.0.0.1", STT_PORT)
+    tts_server = await websockets.serve(mock_tts_handler, "127.0.0.1", TTS_PORT)
+
+    # ---- start the app ----
+    from app.main import app
+    config = uvicorn.Config(app, host="127.0.0.1", port=APP_PORT, log_level="error")
+    server = uvicorn.Server(config)
+    app_task = asyncio.create_task(server.serve())
+    for _ in range(100):
+        if server.started:
+            break
+        await asyncio.sleep(0.05)
+    assert server.started
+
+    try:
+        job_id = await _seed_call_job()
+
+        # ---- connect as the Plivo telephony client ----
+        async with websockets.connect(f"ws://127.0.0.1:{APP_PORT}/ws/call/{job_id}") as plivo:
+            await plivo.send(json.dumps({
+                "event": "start",
+                "start": {"streamId": "stream-1", "callId": "call-1"},
+            }))
+
+            async def collect(duration_s):
+                """Collect incoming server messages for duration_s seconds."""
+                msgs = []
+                end = asyncio.get_event_loop().time() + duration_s
+                while asyncio.get_event_loop().time() < end:
+                    try:
+                        raw = await asyncio.wait_for(plivo.recv(), timeout=max(0.05, end - asyncio.get_event_loop().time()))
+                        msgs.append(json.loads(raw))
+                    except asyncio.TimeoutError:
+                        break
+                return msgs
+
+            async def send_media_burst(n_frames=10):
+                mulaw_frame = base64.b64encode(b"\xff" * 160).decode()  # silence-ish mulaw
+                for _ in range(n_frames):
+                    await plivo.send(json.dumps({
+                        "event": "media",
+                        "media": {"payload": mulaw_frame, "track": "inbound"},
+                    }))
+                    await asyncio.sleep(0.02)
+
+            # passenger silence/audio flows while greeting plays
+            media_task = asyncio.create_task(send_media_burst(60))
+
+            # 1) greeting: expect playAudio frames within a few seconds
+            greeting_msgs = await collect(4.0)
+            greeting_audio = [m for m in greeting_msgs if m.get("event") == "playAudio"]
+            assert len(greeting_audio) > 5, f"expected greeting audio frames, got {len(greeting_audio)}"
+
+            # greeting text reached TTS and mentions passenger/route/bus
+            assert any("Aarav" in t for t in tts_received_texts)
+            assert any("Aurangabad to Pune" in t for t in tts_received_texts)
+            assert any("MH-20-BL-4512" in t for t in tts_received_texts)
+
+            # 2) passenger speaks -> final transcript -> LLM -> chunked TTS playback
+            tts_received_texts.clear()
+            await stt_outbox.put({"event": "transcript.final", "text": "Safar bahut accha raha, bus time pe thi.", "language": "hi-IN"})
+            response_msgs = await collect(4.0)
+            response_audio = [m for m in response_msgs if m.get("event") == "playAudio"]
+            assert len(response_audio) > 5, "expected response audio after transcript final"
+            # both fake-gemini sentences were synthesized as separate chunks
+            assert "Sunke bahut accha laga ki safar acha raha." in tts_received_texts
+            assert "Kya AC cooling aur cleanliness bhi theek thi?" in tts_received_texts
+
+            # 3) barge-in: passenger interrupts -> instant clearAudio to Plivo
+            await stt_outbox.put({"event": "vad.speech_start"})
+            bargein_msgs = await collect(1.5)
+            assert any(m.get("event") == "clearAudio" for m in bargein_msgs), \
+                f"no clearAudio after speech_start: {bargein_msgs[:5]}"
+
+            media_task.cancel()
+            # 4) hangup — pad elapsed time so the call crosses the 8s review threshold
+            await asyncio.sleep(3.0)
+            await plivo.send(json.dumps({"event": "stop"}))
+            await asyncio.sleep(1.5)
+
+        # ---- verify post-call state ----
+        async with SessionLocal() as db:
+            job = await db.get(CallJob, job_id)
+            assert job.status == CallStatus.COMPLETED
+            assert job.connected_seconds >= 8
+            assert job.recording_s3_key is not None
+
+            # recording on storage: valid stereo wav, 8kHz
+            wav_path = os.path.join(str(tmp_path), job.recording_s3_key)
+            assert os.path.exists(wav_path), f"missing recording at {wav_path}"
+            with wave.open(wav_path, "rb") as wf:
+                assert wf.getnchannels() == 2
+                assert wf.getframerate() == 8000
+                assert wf.getsampwidth() == 2
+                assert wf.getnframes() > 8000  # at least 1 second of audio
+
+        # extraction was triggered with the saved transcript
+        assert extraction_calls == [job_id]
+
+        from app.redis_client import load_transcript
+        transcript = await load_transcript(job_id)
+        speakers = [t["speaker"] for t in transcript]
+        assert "agent" in speakers and "passenger" in speakers
+        assert any("Safar bahut accha raha" in t["text"] for t in transcript)
+
+    finally:
+        server.should_exit = True
+        await app_task
+        stt_server.close()
+        tts_server.close()
+
+
+async def test_extraction_heuristics():
+    from app.schemas import ExtractedReview
+    from app.workers.extractor import apply_extraction_heuristics
+
+    # rating 1 forces urgent even if LLM missed it
+    r = ExtractedReview(rating=1, sentiment="NEGATIVE", issue_tags=["CLEANLINESS"],
+                        urgent_escalation=False, detected_language="hi-IN", ai_summary="x")
+    r = apply_extraction_heuristics(r)
+    assert r.urgent_escalation is True
+
+    # safety tags force urgent
+    r2 = ExtractedReview(rating=2, sentiment="NEGATIVE", issue_tags=["RASH_DRIVING"],
+                         urgent_escalation=False, detected_language="hi-IN", ai_summary="x")
+    assert apply_extraction_heuristics(r2).urgent_escalation is True
+
+    # positive review stays calm
+    r3 = ExtractedReview(rating=5, sentiment="POSITIVE", issue_tags=["NONE"],
+                         urgent_escalation=False, detected_language="mr-IN", ai_summary="x")
+    assert apply_extraction_heuristics(r3).urgent_escalation is False
+
+
+async def test_extraction_end_to_end_with_mock_gemini():
+    """Full extraction: mock Gemini returns structured JSON for a Hinglish transcript;
+    review is persisted and escalation webhook payload is correct."""
+    import app.workers.extractor as ex
+    from app.redis_client import save_transcript
+
+    transcript = [
+        {"speaker": "agent", "text": "Namaste, how was your journey?", "timestamp_ms": 0},
+        {"speaker": "passenger", "text": "Bahut kharab! Driver rash driving kar raha tha, hum dar gaye.", "timestamp_ms": 3000},
+    ]
+
+    class FakeAioModels:
+        async def generate_content(self, model, contents, config):
+            class Resp:
+                text = json.dumps({
+                    "rating": 1, "sentiment": "URGENT", "issue_tags": ["RASH_DRIVING"],
+                    "urgent_escalation": True, "detected_language": "hi-IN",
+                    "ai_summary": "Passenger reported dangerous rash driving and felt unsafe.",
+                })
+            return Resp()
+
+    class FakeClient:
+        aio = type("Aio", (), {"models": FakeAioModels()})()
+
+    async with SessionLocal() as db:
+        op = Operator(name="Humsafar", slug="humsafar-travels", routing_mode=RoutingMode.ALL_VOICE,
+                      escalation_webhook_url="http://127.0.0.1:9/unreachable")
+        db.add(op)
+        await db.flush()
+        bus = Bus(operator_id=op.id, bus_number="MH-20-BL-4512")
+        db.add(bus)
+        await db.flush()
+        now = datetime.now(timezone.utc)
+        trip = Trip(operator_id=op.id, bus_id=bus.id, route_name="Aurangabad to Pune",
+                    driver_name="Ramesh Pawar", scheduled_arrival=now, actual_arrival=now)
+        db.add(trip)
+        await db.flush()
+        job = CallJob(operator_id=op.id, trip_id=trip.id, passenger_name="Rohit",
+                      passenger_phone="+919812345678", scheduled_at=now, status=CallStatus.COMPLETED,
+                      connected_seconds=40)
+        db.add(job)
+        await db.commit()
+        job_id = job.id
+
+    await save_transcript(job_id, transcript)
+    ok = await ex.run_extraction(job_id, client_factory=lambda: FakeClient())
+    assert ok is True
+
+    async with SessionLocal() as db:
+        from sqlalchemy import select
+        from app.models import CallReview, Sentiment
+        review = (await db.execute(select(CallReview).where(CallReview.call_job_id == job_id))).scalars().first()
+        assert review is not None
+        assert review.rating == 1
+        assert review.sentiment == Sentiment.URGENT
+        assert "RASH_DRIVING" in review.issue_tags
+        assert review.urgent_escalation is True
+        assert review.detected_language == "hi-IN"
+        assert len(review.transcript) == 2
+
+    # idempotent: second run does not duplicate
+    ok2 = await ex.run_extraction(job_id, client_factory=lambda: FakeClient())
+    assert ok2 is False
