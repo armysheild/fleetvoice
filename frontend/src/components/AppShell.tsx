@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { API_BASE, getToken, setToken } from "@/lib/api";
+import { apiBase, getToken, setToken } from "@/lib/api";
 
 const NAV = [
   { href: "/overview", label: "Overview" },
@@ -37,7 +37,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       router.replace("/login");
       return;
     }
-    fetch(`${API_BASE}/api/v1/auth/me`, { headers: { Authorization: `Bearer ${token}` } })
+    fetch(`${apiBase()}/api/v1/auth/me`, { headers: { Authorization: `Bearer ${token}` } })
       .then((r) => {
         if (!r.ok) throw new Error("unauthorized");
         return r.json();

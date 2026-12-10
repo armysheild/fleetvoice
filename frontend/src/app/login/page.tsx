@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { API_BASE, setToken } from "@/lib/api";
+import { apiBase, setToken } from "@/lib/api";
 
 interface TokenResponse {
   token: string;
@@ -24,7 +24,7 @@ export default function LoginPage() {
       const body = mode === "login"
         ? { email: form.email, password: form.password }
         : { email: form.email, password: form.password, full_name: form.full_name, operator_name: form.operator_name };
-      const res = await fetch(`${API_BASE}/api/v1/auth/${mode}`, {
+      const res = await fetch(`${apiBase()}/api/v1/auth/${mode}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),

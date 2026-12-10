@@ -1,15 +1,19 @@
+"use client";
+
 function resolveApiBase(): string {
   const configured = process.env.NEXT_PUBLIC_API_URL;
   if (configured) return configured.replace(/\/$/, "");
   // Devin browser previews expose companion ports on the same origin. Using
   // localhost here would make the preview call the viewer's own computer.
-  if (typeof window !== "undefined" && window.location.hostname.endsWith(".devinapps.com")) {
+  if (window.location.hostname.endsWith(".devinapps.com")) {
     return `${window.location.origin}/__devin/port/8000`;
   }
   return "http://localhost:8000";
 }
 
-const API = resolveApiBase();
+export function apiBase(): string {
+  return resolveApiBase();
+}
 
 const TOKEN_KEY = "fleetvoice_token";
 
@@ -36,14 +40,14 @@ function handleAuthFailure(res: Response) {
 }
 
 export async function apiGet<T>(path: string): Promise<T> {
-  const res = await fetch(`${API}${path}`, { cache: "no-store", headers: authHeaders() });
+  const res = await fetch(`${apiBase()}${path}`, { cache: "no-store", headers: authHeaders() });
   handleAuthFailure(res);
   if (!res.ok) throw new Error(`GET ${path} -> ${res.status}`);
   return res.json();
 }
 
 export async function apiPost<T>(path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`${API}${path}`, {
+  const res = await fetch(`${apiBase()}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders() },
     body: body ? JSON.stringify(body) : undefined,
@@ -54,7 +58,7 @@ export async function apiPost<T>(path: string, body?: unknown): Promise<T> {
 }
 
 export async function apiPatch<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${API}${path}`, {
+  const res = await fetch(`${apiBase()}${path}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify(body),
@@ -70,7 +74,7 @@ export async function apiPatch<T>(path: string, body: unknown): Promise<T> {
 export async function apiUpload<T>(path: string, file: File): Promise<T> {
   const form = new FormData();
   form.append("file", file);
-  const res = await fetch(`${API}${path}`, { method: "POST", body: form, headers: authHeaders() });
+  const res = await fetch(`${apiBase()}${path}`, { method: "POST", body: form, headers: authHeaders() });
   handleAuthFailure(res);
   if (!res.ok) {
     const detail = await res.json().catch(() => ({}));
@@ -79,10 +83,9 @@ export async function apiUpload<T>(path: string, file: File): Promise<T> {
   return res.json();
 }
 
-export const API_BASE = API;
 
 export function apiWsUrl(path: string, params: Record<string, string>): string {
-  const base = API.replace(/^http/, "ws");
+  const base = apiBase().replace(/^http/, "ws");
   const query = new URLSearchParams(params).toString();
   return `${base}${path}${query ? `?${query}` : ""}`;
 }
