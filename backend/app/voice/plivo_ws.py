@@ -18,10 +18,12 @@ import base64
 import json
 import logging
 import time
+
+import httpx
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import WebSocket
+from fastapi import WebSocket, WebSocketDisconnect
 
 from ..database import SessionLocal
 from ..models import Bus, CallJob, CallStatus, Operator, Trip
@@ -74,7 +76,7 @@ class OutboundPacer:
                     frame = None
             if frame is not None:
                 await self._recorder.add_outbound(frame)
-                await self._send_frame(pcm16_to_mulaw(frame))
+                await self._send_frame(frame)
 
     async def drain(self):
         """Wait until all buffered audio has been transmitted."""
@@ -105,6 +107,9 @@ class VoiceCallSession:
         self.gemini_client_factory = gemini_client_factory
 
         self.stream_id: Optional[str] = None
+        # drachtio is only the WebSocket subprotocol used by Plivo's media
+        # infrastructure; the payload itself is Plivo's JSON audio-stream schema.
+        self.stream_encoding = "audio/x-mulaw"
         self.generation = 0
         self.transcript: list[dict] = []
         self.started_at = time.monotonic()
@@ -118,6 +123,7 @@ class VoiceCallSession:
         self._stopped = asyncio.Event()
         self._passenger_speaking = False
         self._turns = 0
+        self._initiated_hangup = False
 
         self.job: Optional[CallJob] = None
         self.operator: Optional[Operator] = None
@@ -132,12 +138,14 @@ class VoiceCallSession:
         except Exception:
             pass
 
-    async def _send_audio_frame(self, mulaw_frame: bytes):
+    async def _send_audio_frame(self, pcm16_frame: bytes):
+        linear16 = "l16" in self.stream_encoding
+        payload_audio = pcm16_frame if linear16 else pcm16_to_mulaw(pcm16_frame)
         await self._send_json({
             "event": "playAudio",
             "media": {
-                "payload": base64.b64encode(mulaw_frame).decode("ascii"),
-                "contentType": "audio/x-mulaw",
+                "payload": base64.b64encode(payload_audio).decode("ascii"),
+                "contentType": "audio/x-l16" if linear16 else "audio/x-mulaw",
                 "sampleRate": 8000,
             },
         })
@@ -148,7 +156,9 @@ class VoiceCallSession:
     # ---------------- lifecycle ----------------
 
     async def run(self):
-        await self.ws.accept()
+        requested = self.ws.headers.get("sec-websocket-protocol", "")
+        subprotocol = "audio.drachtio.org" if "audio.drachtio.org" in requested else None
+        await self.ws.accept(subprotocol=subprotocol)
         await self._load_context()
         await self.recorder.start()
         self.pacer = OutboundPacer(self._send_audio_frame, self.recorder)
@@ -156,17 +166,17 @@ class VoiceCallSession:
 
         tasks = []
         try:
+            # Start consuming Plivo immediately after the upgrade instead of
+            # waiting for vendor STT setup; media can arrive within milliseconds.
+            tasks = [asyncio.create_task(self._plivo_rx_loop())]
+
             self.stt = self.stt_factory(language=self.job.preferred_language)
             try:
                 await self.stt.connect()
+                tasks.append(asyncio.create_task(self._stt_event_loop()))
             except Exception as e:
                 log.error("STT connect failed for job %s: %s", self.call_job_id, e)
-                return
 
-            tasks = [
-                asyncio.create_task(self._plivo_rx_loop()),
-                asyncio.create_task(self._stt_event_loop()),
-            ]
             await self._stopped.wait()
         finally:
             for t in tasks:
@@ -189,29 +199,66 @@ class VoiceCallSession:
     # ---------------- inbound loops ----------------
 
     async def _plivo_rx_loop(self):
+        first_binary_logged = False
         try:
-            async for raw in self.ws.iter_text():
+            while not self._stopped.is_set():
+                message = await self.ws.receive()
+                if message.get("type") == "websocket.disconnect":
+                    break
+
+                binary = message.get("bytes")
+                if binary is not None:
+                    if not binary:
+                        self._stopped.set()
+                        break
+                    if not first_binary_logged:
+                        first_binary_logged = True
+                        log.info("first plivo binary audio frame for job %s: %s bytes", self.call_job_id, len(binary))
+                    # Plivo's documented protocol sends JSON media events. Ignore
+                    # any transport-level binary frame rather than treating it as
+                    # authenticated speech using the wrong codec.
+                    continue
+
+                raw = message.get("text")
+                if raw is None:
+                    continue
                 try:
                     msg = json.loads(raw)
                 except json.JSONDecodeError:
+                    # drachtio sends one arbitrary metadata text frame immediately
+                    # after connect; it is not necessarily JSON.
+                    log.info("plivo metadata for job %s: %.160s", self.call_job_id, raw)
                     continue
-                event = msg.get("event")
+
+                event = msg.get("event") or msg.get("type")
+                if event != "media":
+                    detail = f" payload={raw[:500]}" if event in {"incorrectPayload", "error"} else ""
+                    log.info("plivo ws event for job %s: %s%s", self.call_job_id, event, detail)
                 if event == "start":
-                    self.stream_id = msg.get("start", {}).get("streamId") or msg.get("streamId")
+                    start_data = msg.get("start", {})
+                    self.stream_id = start_data.get("streamId") or msg.get("streamId")
+                    self.stream_encoding = (start_data.get("mediaFormat") or {}).get("encoding") or self.stream_encoding
                     asyncio.create_task(self._speak_opening())
                 elif event == "media":
                     payload = msg.get("media", {}).get("payload", "")
                     if payload:
-                        mulaw_bytes = base64.b64decode(payload)
-                        pcm = mulaw_to_pcm16(mulaw_bytes)
+                        audio_bytes = base64.b64decode(payload)
+                        if "l16" in self.stream_encoding:
+                            pcm = bytes(audio_bytes[:len(audio_bytes) - (len(audio_bytes) % 2)])
+                            mulaw_bytes = pcm16_to_mulaw(pcm)
+                        else:
+                            mulaw_bytes = audio_bytes
+                            pcm = mulaw_to_pcm16(mulaw_bytes)
                         await self.recorder.add_inbound(pcm)
                         if self.stt:
                             await self.stt.send_audio(mulaw_bytes)
                 elif event == "stop":
                     self._stopped.set()
                     return
-        except Exception:
-            pass
+        except WebSocketDisconnect as e:
+            log.info("plivo ws disconnect for job %s: code=%s reason=%s", self.call_job_id, e.code, e.reason)
+        except Exception as e:
+            log.exception("plivo rx loop failed for job %s: %s", self.call_job_id, e)
         finally:
             self._stopped.set()
 
@@ -347,6 +394,7 @@ class VoiceCallSession:
             full = record_agent_text()
             if full and any(m in full.lower() for m in GOODBYE_MARKERS):
                 await self.pacer.drain()
+                self._initiated_hangup = True
                 self._stopped.set()
         except asyncio.CancelledError:
             record_agent_text()
@@ -359,7 +407,27 @@ class VoiceCallSession:
         self.transcript.append({"speaker": "agent", "text": closing, "timestamp_ms": self._elapsed_ms()})
         if self.pacer:
             await self.pacer.drain()
+        self._initiated_hangup = True
         self._stopped.set()
+
+    async def _hangup_call(self):
+        """End a keepCallAlive stream call through Plivo REST after AI-initiated goodbye."""
+        from ..config import settings
+        if not (settings.plivo_auth_id and settings.plivo_auth_token and self.job and self.job.plivo_call_uuid):
+            return
+        url = (
+            f"{settings.plivo_api_base}/Account/{settings.plivo_auth_id}"
+            f"/Call/{self.job.plivo_call_uuid}/"
+        )
+        try:
+            async with httpx.AsyncClient(
+                auth=(settings.plivo_auth_id, settings.plivo_auth_token), timeout=10
+            ) as client:
+                resp = await client.delete(url)
+            if resp.status_code >= 400 and resp.status_code not in (404, 412):
+                log.warning("REST hangup for job %s returned %s", self.call_job_id, resp.status_code)
+        except Exception as e:
+            log.warning("REST hangup failed for job %s: %s", self.call_job_id, e)
 
     # ---------------- teardown ----------------
 
@@ -418,6 +486,8 @@ class VoiceCallSession:
             await self.ws.close()
         except Exception:
             pass
+        if self._initiated_hangup:
+            await self._hangup_call()
 
 
 async def handle_call_ws(ws: WebSocket, call_job_id: str):

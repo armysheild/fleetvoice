@@ -1,15 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiPost } from "@/lib/api";
+import { apiPost, apiWsUrl, getToken } from "@/lib/api";
 
 /**
  * Live browser demo: the browser becomes the phone.
- * - Mic input -> Web Speech recognition (hi-IN / mr-IN / en-IN)
- * - Production conversation logic via /api/v1/demo/chat
- * - Agent voice via speechSynthesis with instant barge-in
- *   (user speaking cancels agent audio — same semantics as the
- *   telephony pipeline's clearAudio)
+ * Microphone PCM is streamed to the backend and recognized by the same Sarvam
+ * realtime STT client used by production telephony calls; the conversation
+ * brain is the same /api/v1/demo/chat endpoint backed by Gemini.
  */
 
 interface Turn {
@@ -19,31 +17,50 @@ interface Turn {
 
 type CallState = "idle" | "speaking" | "listening" | "thinking" | "ended";
 
+interface ListenResult {
+  text: string;
+  error?: string;
+  fatal?: boolean;
+}
+
 declare global {
   interface Window {
-    SpeechRecognition?: new () => SpeechRecognitionLike;
-    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+    webkitAudioContext?: typeof AudioContext;
   }
 }
 
-interface SpeechRecognitionLike {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-  onresult: ((e: SpeechRecognitionEventLike) => void) | null;
-  onend: (() => void) | null;
-  onerror: ((e: { error?: string }) => void) | null;
-}
-
-interface SpeechRecognitionEventLike {
-  resultIndex: number;
-  results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
-}
-
 const GREETING_NAME = "Demo Passenger";
+const TARGET_SAMPLE_RATE = 8000;
+
+function resampleToPcm16(input: Float32Array, inputRate: number): ArrayBuffer {
+  const ratio = inputRate / TARGET_SAMPLE_RATE;
+  const outLength = Math.max(1, Math.round(input.length / ratio));
+  const out = new Int16Array(outLength);
+  for (let i = 0; i < outLength; i++) {
+    const position = i * ratio;
+    const index = Math.floor(position);
+    const fraction = position - index;
+    const a = input[Math.min(index, input.length - 1)] || 0;
+    const b = input[Math.min(index + 1, input.length - 1)] || a;
+    const sample = Math.max(-1, Math.min(1, a + (b - a) * fraction));
+    out[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+  }
+  return out.buffer;
+}
+
+function microphoneError(err: unknown): string {
+  const name = err instanceof DOMException ? err.name : "";
+  if (name === "NotAllowedError" || name === "SecurityError") {
+    return "Microphone permission is blocked. Allow microphone access for this site, then start the call again.";
+  }
+  if (name === "NotFoundError" || name === "OverconstrainedError") {
+    return "No usable microphone was found on this device.";
+  }
+  if (name === "NotReadableError") {
+    return "The microphone is busy or unavailable. Close other apps using it and try again.";
+  }
+  return "Could not access the microphone.";
+}
 
 export default function DemoPage() {
   const [supported, setSupported] = useState(true);
@@ -54,18 +71,18 @@ export default function DemoPage() {
   const [engine, setEngine] = useState("");
   const [error, setError] = useState("");
 
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const turnsRef = useRef<Turn[]>([]);
-  const stateRef = useRef<CallState>("idle");
   const activeRef = useRef(false);
-
-  stateRef.current = callState;
-  turnsRef.current = turns;
+  const stopListeningRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR || !window.speechSynthesis) setSupported(false);
-    // warm the voice list (async in Chrome)
+    turnsRef.current = turns;
+  }, [turns]);
+
+  useEffect(() => {
+    if (!navigator.mediaDevices?.getUserMedia || !window.WebSocket || !window.speechSynthesis) {
+      setSupported(false);
+    }
     window.speechSynthesis?.getVoices();
   }, []);
 
@@ -90,82 +107,175 @@ export default function DemoPage() {
       utter.rate = 1.0;
       utter.onend = () => resolve();
       utter.onerror = () => resolve();
-      // Chrome bug workaround: long utterances get cut — pause/resume cycle
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(utter);
     });
   }, [language, pickVoice]);
 
-  const listen = useCallback((): Promise<string> => {
+  const listenWithSarvam = useCallback(async (): Promise<ListenResult> => {
+    if (!getToken()) {
+      return { text: "", error: "Please log in again before starting the demo.", fatal: true };
+    }
+    let ticket = "";
+    try {
+      ticket = (await apiPost<{ ticket: string }>("/api/v1/demo/stt-ticket", {})).ticket;
+    } catch {
+      return { text: "", error: "Could not start the local speech service session.", fatal: true };
+    }
+
     return new Promise((resolve) => {
-      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SR) return resolve("");
-      const rec = new SR();
-      recognitionRef.current = rec;
-      rec.lang = language;
-      rec.interimResults = true;
-      rec.continuous = false;
-
+      let stream: MediaStream;
+      let audioContext: AudioContext | null = null;
+      let source: MediaStreamAudioSourceNode | null = null;
+      let processor: ScriptProcessorNode | null = null;
+      let silentGain: GainNode | null = null;
+      let ws: WebSocket | null = null;
+      let opened = false;
+      let audioStarted = false;
       let finalText = "";
-      let resolved = false;
-      const done = (text: string) => {
-        if (!resolved) {
-          resolved = true;
-          resolve(text);
-        }
+      let partialText = "";
+      let settled = false;
+      let stopTimer: number | undefined;
+      let finalWaitTimer: number | undefined;
+
+      const cleanup = () => {
+        window.clearTimeout(stopTimer);
+        window.clearTimeout(finalWaitTimer);
+        stopListeningRef.current = null;
+        try { processor?.disconnect(); } catch { /* noop */ }
+        try { source?.disconnect(); } catch { /* noop */ }
+        try { silentGain?.disconnect(); } catch { /* noop */ }
+        stream?.getTracks().forEach((track) => track.stop());
+        if (audioContext && audioContext.state !== "closed") void audioContext.close().catch(() => undefined);
+        try { ws?.close(); } catch { /* noop */ }
       };
 
-      rec.onresult = (e) => {
-        // BARGE-IN: passenger started speaking — kill any agent audio instantly
-        if (window.speechSynthesis.speaking) window.speechSynthesis.cancel();
+      const finish = (result: ListenResult) => {
+        if (settled) return;
+        settled = true;
+        setInterim("");
+        cleanup();
+        resolve(result);
+      };
 
-        let interimText = "";
-        for (let i = e.resultIndex; i < e.results.length; i++) {
-          const result = e.results[i];
-          if (result.isFinal) finalText += result[0].transcript;
-          else interimText += result[0].transcript;
+      const stopCapture = () => {
+        try { processor?.disconnect(); } catch { /* noop */ }
+        try { source?.disconnect(); } catch { /* noop */ }
+        stream?.getTracks().forEach((track) => track.stop());
+        if (ws?.readyState === WebSocket.OPEN) {
+          try { ws.send(JSON.stringify({ type: "end" })); } catch { /* noop */ }
         }
-        setInterim(interimText || finalText);
+        finalWaitTimer = window.setTimeout(() => {
+          finish({ text: (finalText || partialText).trim() });
+        }, 1200);
       };
-      rec.onend = () => {
-        // brief silence window ended the utterance
-        setInterim("");
-        done(finalText.trim());
-      };
-      rec.onerror = () => {
-        setInterim("");
-        done(finalText.trim());
-      };
-      // safety timeout: never wait forever
-      setTimeout(() => { try { rec.stop(); } catch { /* noop */ } }, 15000);
-      rec.start();
+      stopListeningRef.current = stopCapture;
+
+      navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      }).then((mediaStream) => {
+        stream = mediaStream;
+        ws = new WebSocket(apiWsUrl("/api/v1/demo/ws/stt", { ticket, language }));
+        ws.binaryType = "arraybuffer";
+
+        ws.onopen = () => {
+          opened = true;
+          try {
+            const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+            if (!AudioContextCtor) throw new Error("AudioContext unavailable");
+            audioContext = new AudioContextCtor();
+            source = audioContext.createMediaStreamSource(stream);
+            processor = audioContext.createScriptProcessor(4096, 1, 1);
+            silentGain = audioContext.createGain();
+            silentGain.gain.value = 0;
+            processor.onaudioprocess = (event) => {
+              if (ws?.readyState !== WebSocket.OPEN) return;
+              const pcm = resampleToPcm16(event.inputBuffer.getChannelData(0), audioContext?.sampleRate || 48000);
+              ws.send(pcm);
+            };
+            source.connect(processor);
+            processor.connect(silentGain);
+            silentGain.connect(audioContext.destination);
+            audioStarted = true;
+          } catch {
+            finish({ text: "", error: "This browser could not start microphone audio capture.", fatal: true });
+          }
+        };
+
+        ws.onmessage = (event) => {
+          try {
+            const message = JSON.parse(String(event.data));
+            const transcript = message.data?.transcript || "";
+            if (message.type === "transcript.partial") {
+              partialText = transcript;
+              setInterim(transcript);
+            } else if (message.type === "transcript.final") {
+              if (transcript) finalText = `${finalText} ${transcript}`.trim();
+              finish({ text: (finalText || partialText).trim() });
+            } else if (message.type === "error") {
+              finish({
+                text: (finalText || partialText).trim(),
+                error: message.data?.message || "speech recognition failed",
+                fatal: true,
+              });
+            }
+          } catch { /* ignore malformed server event */ }
+        };
+
+        ws.onerror = () => {
+          finish({ text: "", error: "Could not reach the local speech service.", fatal: true });
+        };
+        ws.onclose = () => {
+          if (!settled) {
+            finish(opened || audioStarted
+              ? { text: (finalText || partialText).trim() }
+              : { text: "", error: "Speech service connection failed.", fatal: true });
+          }
+        };
+      }).catch((err) => {
+        finish({ text: "", error: microphoneError(err), fatal: true });
+      });
+
+      stopTimer = window.setTimeout(stopCapture, 20000);
     });
   }, [language]);
+
+  function endCall() {
+    activeRef.current = false;
+    window.speechSynthesis.cancel();
+    try { stopListeningRef.current?.(); } catch { /* noop */ }
+    setCallState("ended");
+  }
 
   const runTurnLoop = useCallback(async (firstGreeting: string) => {
     let agentText = firstGreeting;
 
     while (activeRef.current) {
-      // 1) agent speaks
       setCallState("speaking");
       await speak(agentText);
       if (!activeRef.current) return;
+      await new Promise((resolve) => setTimeout(resolve, 180));
 
-      // 2) listen for the passenger
       setCallState("listening");
-      const heard = await listen();
+      const heard = await listenWithSarvam();
       if (!activeRef.current) return;
-      if (!heard) {
+      if (heard.fatal) {
+        setError(heard.error || "Microphone or speech recognition failed.");
+        endCall();
+        return;
+      }
+      if (heard.error) setError(heard.error);
+      if (!heard.text) {
         agentText = language === "hi-IN"
           ? "Kya aap sun sakte hain? Please tell me about your journey experience."
           : "I couldn't hear you — could you tell me how your journey was?";
         continue;
       }
+      setError("");
 
-      const passengerTurn: Turn = { speaker: "passenger", text: heard };
+      const passengerTurn: Turn = { speaker: "passenger", text: heard.text };
       setTurns((t) => [...t, passengerTurn]);
 
-      // 3) think
       setCallState("thinking");
       let reply = "";
       try {
@@ -185,7 +295,6 @@ export default function DemoPage() {
       setTurns((t) => [...t, agentTurn]);
       agentText = reply;
 
-      // 4) natural end detection
       if (/(bye|goodbye|dhanyavaad|thank you|alvida)/i.test(reply) && turnsRef.current.length >= 4) {
         setCallState("speaking");
         await speak(agentText);
@@ -193,22 +302,26 @@ export default function DemoPage() {
         return;
       }
     }
-  }, [language, listen, speak]);
+  }, [language, listenWithSarvam, speak]);
 
-  function startCall() {
+  async function startCall() {
     setError("");
     setTurns([]);
+    try {
+      const probe = await navigator.mediaDevices.getUserMedia({ audio: true });
+      probe.getTracks().forEach((track) => track.stop());
+    } catch (err) {
+      setError(microphoneError(err));
+      return;
+    }
+
     activeRef.current = true;
     const greeting = `Namaste ${GREETING_NAME}, this is an automated feedback call from Humsafar Travels regarding your Aurangabad to Pune journey on bus MH-20-BL-4512. How was your overall travel experience?`;
     setTurns([{ speaker: "agent", text: greeting }]);
-    runTurnLoop(greeting).catch((e) => setError(e.message));
-  }
-
-  function endCall() {
-    activeRef.current = false;
-    window.speechSynthesis.cancel();
-    try { recognitionRef.current?.abort(); } catch { /* noop */ }
-    setCallState("ended");
+    runTurnLoop(greeting).catch((e) => {
+      setError(e instanceof Error ? e.message : "demo call failed");
+      endCall();
+    });
   }
 
   const stateLabel: Record<CallState, string> = {
@@ -224,7 +337,8 @@ export default function DemoPage() {
       <div className="max-w-xl">
         <h1 className="text-2xl font-bold mb-4">Live Voice Demo</h1>
         <div className="rounded-xl border border-red-700 bg-red-900/20 p-5 text-sm">
-          This demo needs Chrome or Edge — your browser doesn't expose the Web Speech API.
+          This demo needs a browser with microphone capture, WebSocket and speech synthesis support.
+          Use current Chrome or Edge and allow microphone access.
         </div>
       </div>
     );
@@ -235,8 +349,8 @@ export default function DemoPage() {
       <div>
         <h1 className="text-2xl font-bold">Live Voice Demo</h1>
         <p className="mt-1 text-sm text-slate-400">
-          Your browser becomes the phone — real production conversation logic, zero vendor signups.
-          Speak in Hindi, Marathi, English or Hinglish. Interrupt the agent anytime — barge-in works.
+          Your browser becomes the phone. Microphone audio is recognized by the production Sarvam STT path,
+          and replies use the production Gemini conversation logic. Allow microphone access when prompted.
         </p>
       </div>
 
@@ -260,7 +374,7 @@ export default function DemoPage() {
                 <option value="mr-IN">Marathi (mr-IN)</option>
                 <option value="en-IN">English (en-IN)</option>
               </select>
-              <button onClick={startCall}
+              <button onClick={() => void startCall()}
                 className="rounded-lg bg-emerald-600 px-6 py-2.5 font-semibold text-white hover:bg-emerald-500">
                 Start demo call
               </button>
@@ -290,10 +404,10 @@ export default function DemoPage() {
       </div>
 
       <div className="rounded-lg bg-slate-900/40 p-4 text-xs text-slate-500">
-        <span className="font-medium text-slate-400">How this maps to production:</span> the system prompt,
-        turn structure, concision rules and barge-in semantics here are the same code path as the telephony
-        pipeline. In production the audio transport is Plivo + Sarvam instead of your browser; the brain and
-        behavior are what you're experiencing right now.
+        <span className="font-medium text-slate-400">How this maps to production:</span> this demo now sends
+        browser microphone PCM into the same Sarvam realtime STT client used by Plivo calls, then uses the
+        same Gemini conversation prompt and turn structure. Only the final audio playback transport differs:
+        production calls use Plivo/Sarvam TTS, while this browser demo uses browser speech synthesis.
       </div>
     </div>
   );

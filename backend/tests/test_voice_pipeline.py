@@ -143,7 +143,7 @@ async def test_full_voice_pipeline(monkeypatch, tmp_path):
         async with websockets.connect(f"ws://127.0.0.1:{APP_PORT}/ws/call/{job_id}") as plivo:
             await plivo.send(json.dumps({
                 "event": "start",
-                "start": {"streamId": "stream-1", "callId": "call-1"},
+                "start": {"streamId": "stream-1", "callId": "call-1", "mediaFormat": {"encoding": "audio/x-l16", "sampleRate": 8000}},
             }))
 
             async def collect(duration_s):
@@ -159,11 +159,11 @@ async def test_full_voice_pipeline(monkeypatch, tmp_path):
                 return msgs
 
             async def send_media_burst(n_frames=10):
-                mulaw_frame = base64.b64encode(b"\xff" * 160).decode()  # silence-ish mulaw
+                linear_frame = base64.b64encode(b"\x01\x00" * 160).decode()  # one 20ms pcm16 frame
                 for _ in range(n_frames):
                     await plivo.send(json.dumps({
                         "event": "media",
-                        "media": {"payload": mulaw_frame, "track": "inbound"},
+                        "media": {"payload": linear_frame, "track": "inbound"},
                     }))
                     await asyncio.sleep(0.02)
 
@@ -174,6 +174,8 @@ async def test_full_voice_pipeline(monkeypatch, tmp_path):
             greeting_msgs = await collect(4.0)
             greeting_audio = [m for m in greeting_msgs if m.get("event") == "playAudio"]
             assert len(greeting_audio) > 5, f"expected greeting audio frames, got {len(greeting_audio)}"
+            assert all(m["media"]["contentType"] == "audio/x-l16" for m in greeting_audio)
+            assert all(len(base64.b64decode(m["media"]["payload"])) == 320 for m in greeting_audio[:5])
 
             # greeting text reached TTS and mentions passenger/route/bus
             assert any("Aarav" in t for t in tts_received_texts)

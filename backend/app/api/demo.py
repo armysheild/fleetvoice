@@ -6,16 +6,22 @@ Web Speech API instead of Plivo/Sarvam.
 import logging
 
 from typing import Literal
+import asyncio
+import json
+import re
+import secrets
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 from ..auth import get_current_user
 from ..config import settings
-from ..database import get_db
+from ..database import SessionLocal, get_db
 from ..models import User
-from ..redis_client import fixed_window_allow
+from ..redis_client import fixed_window_allow, get_redis
+from ..voice.codec import pcm16_to_mulaw
 from ..voice.gemini_stream import build_system_prompt
+from ..voice.sarvam_client import SarvamSTTClient
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/demo", tags=["demo"])
@@ -47,6 +53,20 @@ def opening_greeting(passenger_name: str, route_name: str, bus_number: str, oper
     )
 
 
+@router.post("/stt-ticket")
+async def create_stt_ticket(user: User = Depends(get_current_user)):
+    """Issue a short-lived one-time ticket for the demo STT WebSocket.
+
+    Browser WebSockets cannot send Authorization headers. A one-time ticket
+    avoids placing reusable JWTs in websocket URLs and application access logs.
+    """
+    if not await fixed_window_allow(f"demo-stt-ticket:{user.id}", limit=60, window_seconds=3600):
+        raise HTTPException(429, "demo speech ticket rate limit exceeded")
+    ticket = secrets.token_urlsafe(32)
+    await get_redis().set(f"demo-stt-ticket:{ticket}", user.id, ex=60)
+    return {"ticket": ticket, "expires_in": 60}
+
+
 @router.post("/chat", response_model=DemoChatResponse)
 async def demo_chat(payload: DemoChatRequest, user: User = Depends(get_current_user),
                     db=Depends(get_db)):
@@ -76,3 +96,112 @@ async def demo_chat(payload: DemoChatRequest, user: User = Depends(get_current_u
     async for sentence in sentence_chunks(convo, system_prompt):
         parts.append(sentence)
     return DemoChatResponse(reply=" ".join(parts) or "Sorry, could you repeat that?", engine="gemini")
+
+
+async def _websocket_user(ticket: str) -> User | None:
+    if not ticket:
+        return None
+    key = f"demo-stt-ticket:{ticket}"
+    redis = get_redis()
+    try:
+        user_id = await redis.getdel(key)
+    except AttributeError:
+        user_id = await redis.get(key)
+        if user_id:
+            await redis.delete(key)
+    if not user_id:
+        return None
+    async with SessionLocal() as db:
+        user = await db.get(User, str(user_id))
+    return user if user and user.is_active else None
+
+
+@router.websocket("/ws/stt")
+async def demo_stt_ws(websocket: WebSocket):
+    """Authenticated browser-microphone bridge into production Sarvam STT.
+
+    The browser sends little-endian PCM16 mono audio already resampled to 8kHz.
+    This endpoint converts it to the same mulaw wire format Plivo uses, so the
+    live demo exercises the production STT path rather than browser-specific
+    Web Speech recognition.
+    """
+    user = await _websocket_user(websocket.query_params.get("ticket", ""))
+    if not user:
+        await websocket.close(code=4401)
+        return
+    language = websocket.query_params.get("language", "hi-IN")
+    if not re.fullmatch(r"[a-z]{2}-IN", language):
+        language = "hi-IN"
+
+    await websocket.accept()
+    if not settings.sarvam_api_key:
+        await websocket.send_text(json.dumps({
+            "type": "error", "data": {"message": "Sarvam API key is not configured"},
+        }))
+        await websocket.close(code=1011)
+        return
+
+    stt = SarvamSTTClient(language=language)
+    try:
+        await stt.connect()
+    except Exception as e:
+        log.warning("demo Sarvam STT connect failed for user %s: %s", user.id, e)
+        await websocket.send_text(json.dumps({
+            "type": "error", "data": {"message": "could not connect to speech recognition"},
+        }))
+        await websocket.close(code=1011)
+        return
+
+    async def forward_vendor_events():
+        try:
+            while True:
+                event = await stt.events.get()
+                await websocket.send_text(json.dumps(event))
+                if event.get("type") == "closed":
+                    break
+        except Exception:
+            pass
+
+    async def receive_browser_audio():
+        while True:
+            message = await websocket.receive()
+            if message.get("type") == "websocket.disconnect":
+                break
+            pcm = message.get("bytes")
+            if pcm:
+                if len(pcm) % 2:
+                    pcm = pcm[:-1]
+                if pcm:
+                    await stt.send_audio(pcm16_to_mulaw(pcm))
+                continue
+            text = message.get("text")
+            if not text:
+                continue
+            try:
+                control = json.loads(text)
+            except json.JSONDecodeError:
+                continue
+            if control.get("type") in {"flush", "end"}:
+                await stt.flush()
+
+    vendor_task = asyncio.create_task(forward_vendor_events())
+    try:
+        # A single answer should be short; cap the stream so abandoned browser
+        # sessions cannot keep paid vendor recognition open indefinitely.
+        await asyncio.wait_for(receive_browser_audio(), timeout=35)
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    except asyncio.TimeoutError:
+        try:
+            await websocket.send_text(json.dumps({
+                "type": "error", "data": {"message": "listening timed out"},
+            }))
+        except Exception:
+            pass
+    finally:
+        vendor_task.cancel()
+        await stt.close()
+        try:
+            await websocket.close()
+        except Exception:
+            pass

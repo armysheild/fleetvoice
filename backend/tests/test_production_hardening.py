@@ -326,11 +326,15 @@ def test_plivo_v3_signature_accepts_sdk_signed_post_and_ws(monkeypatch):
         "X-Plivo-Signature-V3": post_sig, "X-Plivo-Signature-V3-Nonce": "nonce",
     }, params) is True
 
-    ws_url = "wss://voice.example.com/ws/call/abc"
-    ws_sig = get_signature_v3(b"plivo-token", construct_get_url(ws_url, {}), b"nonce").decode()
-    assert verify_plivo_signature("GET", ws_url, {
+    # Plivo signs stream upgrades using the http:// host/path form, not the
+    # wss:// XML URL, and excludes any query string.
+    ws_signed_url = "http://voice.example.com/ws/call/abc"
+    ws_sig = get_signature_v3(b"plivo-token", construct_get_url(ws_signed_url, {}), b"nonce").decode()
+    monkeypatch.setattr(settings, "public_base_url", "https://voice.example.com")
+    from app.plivo_security import verify_plivo_ws_upgrade
+    assert verify_plivo_ws_upgrade("abc", {
         "X-Plivo-Signature-V3": ws_sig, "X-Plivo-Signature-V3-Nonce": "nonce",
-    }, {}) is True
-    assert verify_plivo_signature("GET", ws_url, {
+    }) is True
+    assert verify_plivo_ws_upgrade("abc", {
         "X-Plivo-Signature-V3": "bad", "X-Plivo-Signature-V3-Nonce": "nonce",
-    }, {}) is False
+    }) is False

@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .config import settings
-from .plivo_security import verify_plivo_ws_upgrade
+from .plivo_security import consume_plivo_stream_ticket, verify_plivo_ws_upgrade
 from .storage import get_recording_bytes, verify_media_signature
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -89,7 +89,23 @@ app.include_router(operators.router)
 
 @app.websocket("/ws/call/{call_job_id}")
 async def call_ws(ws: WebSocket, call_job_id: str):
-    if not verify_plivo_ws_upgrade(call_job_id, ws.headers):
+    has_signature = bool(
+        ws.headers.get("X-Plivo-Signature-V3") and ws.headers.get("X-Plivo-Signature-V3-Nonce")
+    )
+    allowed = verify_plivo_ws_upgrade(call_job_id, ws.headers, ws.url.query)
+    if not allowed and not has_signature:
+        # Some Plivo legacy streamers omit the documented V3 upgrade headers.
+        # In that case require the random one-time ticket embedded in the
+        # answer XML; unsigned requests without that ticket are still rejected.
+        allowed = await consume_plivo_stream_ticket(
+            call_job_id, ws.query_params.get("stream_token", "")
+        )
+    log.info(
+        "plivo ws upgrade job=%s signed=%s ticket=%s protocol=%s",
+        call_job_id, has_signature, bool(ws.query_params.get("stream_token")),
+        ws.headers.get("sec-websocket-protocol", ""),
+    )
+    if not allowed:
         await ws.close(code=4403)
         return
     from .voice.plivo_ws import handle_call_ws

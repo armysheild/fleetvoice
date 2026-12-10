@@ -1,4 +1,15 @@
-const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+function resolveApiBase(): string {
+  const configured = process.env.NEXT_PUBLIC_API_URL;
+  if (configured) return configured.replace(/\/$/, "");
+  // Devin browser previews expose companion ports on the same origin. Using
+  // localhost here would make the preview call the viewer's own computer.
+  if (typeof window !== "undefined" && window.location.hostname.endsWith(".devinapps.com")) {
+    return `${window.location.origin}/__devin/port/8000`;
+  }
+  return "http://localhost:8000";
+}
+
+const API = resolveApiBase();
 
 const TOKEN_KEY = "fleetvoice_token";
 
@@ -69,6 +80,12 @@ export async function apiUpload<T>(path: string, file: File): Promise<T> {
 }
 
 export const API_BASE = API;
+
+export function apiWsUrl(path: string, params: Record<string, string>): string {
+  const base = API.replace(/^http/, "ws");
+  const query = new URLSearchParams(params).toString();
+  return `${base}${path}${query ? `?${query}` : ""}`;
+}
 
 // ---------- types ----------
 
