@@ -8,6 +8,7 @@ import base64
 import json
 import logging
 from typing import AsyncIterator, Optional
+from urllib.parse import quote
 
 import websockets
 
@@ -34,6 +35,11 @@ class SarvamSTTClient:
     """
 
     REALTIME_URL = "wss://api.sarvam.ai/speech-to-text-realtime/ws"
+    DOMAIN_KEYTERMS = [
+        "rash driving", "रैश ड्राइविंग", "रश ड्राइविंग", "dangerous driving",
+        "lost luggage", "AC cooling", "late arrival", "staff behavior",
+        "overcharging", "boarding issue", "bus cleanliness",
+    ]
 
     def __init__(self, url: Optional[str] = None, api_key: Optional[str] = None,
                  language: str = "hi-IN"):
@@ -41,8 +47,9 @@ class SarvamSTTClient:
         self.language = language
         base = url or settings.sarvam_stt_ws_url
         if "language_code=" not in base:
-            params = (f"language_code={language}&stream_type=fast&encoding=mulaw"
-                      f"&sample_rate=8000&silence_duration_ms=700")
+            keyterms = quote(json.dumps(self.DOMAIN_KEYTERMS, ensure_ascii=False, separators=(",", ":")), safe="")
+            params = (f"language_code={language}&model=saaras%3Av4&stream_type=fast&encoding=mulaw"
+                      f"&sample_rate=8000&silence_duration_ms=700&keyterms={keyterms}")
             base = f"{base}{'&' if '?' in base else '?'}{params}"
         self.url = base
         self.ws = None

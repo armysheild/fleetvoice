@@ -44,6 +44,7 @@ Extract structured feedback. Rating guidance:
 Set urgent_escalation=true if: lost luggage, rash/dangerous driving, any safety threat, harassment, or rating is 1.
 issue_tags must come only from the allowed enum. Use NONE only if the passenger raised no issues.
 detected_language must be a BCP-47 Indian locale such as hi-IN, mr-IN, or en-IN; use hi-IN for Hindi/Hinglish and mr-IN for Marathi mixed with Hindi or English.
+Telephony STT can confuse "rash driving" with the phonetically similar nonstandard phrase "rest driving"; when the passenger is describing unsafe driving, treat either phrase as RASH_DRIVING.
 
 Calibration examples:
 - Passenger: "Bahut kharab! Driver rash driving kar raha tha, hum dar gaye." -> rating 1, sentiment URGENT, issue_tags [RASH_DRIVING], urgent_escalation true.

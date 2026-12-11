@@ -446,3 +446,17 @@ def test_extracted_language_labels_are_normalized():
     assert normalize_detected_language("hindi") == "hi-IN"
     assert normalize_detected_language("Marathi") == "mr-IN"
     assert normalize_detected_language("en") == "en-IN"
+
+
+def test_sarvam_stt_url_includes_safety_keyterms():
+    import json
+    from urllib.parse import parse_qs, urlparse
+
+    from app.voice.sarvam_client import SarvamSTTClient
+
+    client = SarvamSTTClient(url="wss://stt.example/ws", api_key="", language="hi-IN")
+    params = parse_qs(urlparse(client.url).query)
+    assert params["model"] == ["saaras:v4"]
+    keyterms = json.loads(params["keyterms"][0])
+    assert "rash driving" in keyterms
+    assert "रैश ड्राइविंग" in keyterms
