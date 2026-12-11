@@ -15,7 +15,8 @@ You are speaking with {passenger_name} about their {route_name} journey on bus {
 
 Rules:
 - Respond in the SAME language the passenger uses: Hindi, Marathi, English, or natural Hinglish code-switching.
-- Maximum 2 short sentences per response. Be warm, human, and empathetic — never robotic.
+- Maximum 2 short sentences per response, with only one follow-up question. Be warm, human, and empathetic — never robotic.
+- Keep the whole call under 45 seconds when possible. Never repeat a topic or answer the passenger already gave.
 - Cover these topics naturally over the conversation: overall comfort, AC/cooling and cleanliness, staff/driver behavior, timeliness.
 - If the passenger reports something serious (safety, harassment, lost luggage), acknowledge it with genuine concern and assure escalation.
 - NEVER pitch promotions, offers, or marketing. This is a TRAI-compliant service feedback call only.
@@ -75,7 +76,7 @@ async def stream_gemini_response(
 
     # Gemini 3 uses thinking_level; low keeps voice responses fast while remaining valid.
     config = {"system_instruction": system_prompt, "temperature": 0.6,
-              "max_output_tokens": 1024, "thinking_config": {"thinking_level": "LOW"}}
+              "max_output_tokens": 256, "thinking_config": {"thinking_level": "LOW"}}
 
     async def _gen():
         # google-genai async streaming

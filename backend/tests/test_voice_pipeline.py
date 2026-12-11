@@ -329,3 +329,43 @@ async def test_extraction_end_to_end_with_mock_gemini():
     # idempotent: second run does not duplicate
     ok2 = await ex.run_extraction(job_id, client_factory=lambda: FakeClient())
     assert ok2 is False
+
+
+async def test_closing_deadline_and_localized_closing(monkeypatch):
+    from types import SimpleNamespace
+    from app.voice.plivo_ws import VoiceCallSession
+
+    monkeypatch.setattr(settings, "call_time_limit_seconds", 60)
+    session = VoiceCallSession(None, "job")
+    assert session._closing_start_ms() == 48_000
+
+    session.job = SimpleNamespace(preferred_language="hi-IN")
+    assert "धन्यवाद" in session._closing_text()
+    session.job = SimpleNamespace(preferred_language="en-IN")
+    assert "Thank you" in session._closing_text()
+
+
+async def test_force_goodbye_cancels_active_response():
+    from app.voice.plivo_ws import VoiceCallSession
+
+    session = VoiceCallSession(None, "job")
+    calls = []
+
+    async def fake_clear_audio():
+        calls.append("clear")
+
+    async def fake_goodbye():
+        calls.append("goodbye")
+
+    async def pending_response():
+        await asyncio.sleep(60)
+
+    session._clear_audio = fake_clear_audio
+    session._say_goodbye = fake_goodbye
+    session._response_task = asyncio.create_task(pending_response())
+
+    await session._force_goodbye()
+    await asyncio.sleep(0)
+
+    assert calls == ["clear", "goodbye"]
+    assert session._response_task.cancelled

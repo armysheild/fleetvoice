@@ -37,9 +37,15 @@ from .sarvam_client import SarvamSTTClient, SarvamTTSClient
 log = logging.getLogger(__name__)
 
 ENDPOINTING_DEBOUNCE_S = 0.6
-MAX_TURNS = 14  # hard cap on conversation length to respect the 65s call limit
+MAX_TURNS = 8
+CLOSING_BUFFER_SECONDS = 12
 
 GOODBYE_MARKERS = ("bye", "alvida", "dhanyavaad", "thank you", "thanks", "नमस्ते धन्यवाद")
+CLOSING_LINES = {
+    "hi": "धन्यवाद! आपकी प्रतिक्रिया हमारे लिए बहुत महत्वपूर्ण है। आपका दिन शुभ हो।",
+    "mr": "धन्यवाद! तुमचा अभिप्राय आमच्यासाठी खूप महत्त्वाचा आहे. तुमचा दिवस शुभ हो.",
+    "en": "Thank you for your feedback. Have a great day. Goodbye.",
+}
 
 
 class OutboundPacer:
@@ -124,6 +130,8 @@ class VoiceCallSession:
         self._passenger_speaking = False
         self._turns = 0
         self._initiated_hangup = False
+        self._goodbye_started = False
+        self._watchdog_task: Optional[asyncio.Task] = None
 
         self.job: Optional[CallJob] = None
         self.operator: Optional[Operator] = None
@@ -163,6 +171,7 @@ class VoiceCallSession:
         await self.recorder.start()
         self.pacer = OutboundPacer(self._send_audio_frame, self.recorder)
         await self.pacer.start()
+        self._watchdog_task = asyncio.create_task(self._time_limit_watchdog())
 
         tasks = []
         try:
@@ -181,6 +190,8 @@ class VoiceCallSession:
         finally:
             for t in tasks:
                 t.cancel()
+            if self._watchdog_task:
+                self._watchdog_task.cancel()
             await self._finalize()
 
     async def _load_context(self):
@@ -287,6 +298,8 @@ class VoiceCallSession:
     # ---------------- barge-in ----------------
 
     async def _handle_barge_in(self):
+        if self._goodbye_started:
+            return
         self._passenger_speaking = True
         self.generation += 1  # invalidate all in-flight playback
         if self._response_task and not self._response_task.done():
@@ -306,15 +319,28 @@ class VoiceCallSession:
             driver_name=self.trip.driver_name if self.trip else "",
         )
 
+    def _opening_text(self) -> str:
+        operator = self.operator.name if self.operator else "your bus operator"
+        route = self.trip.route_name if self.trip else "your recent"
+        bus = self.bus.bus_number if self.bus else ""
+        if (self.job.preferred_language or "").startswith("en"):
+            return (
+                f"Namaste {self.job.passenger_name}, this is a short automated feedback call from "
+                f"{operator} for your {route} journey on bus {bus}. How was your overall journey?"
+            )
+        return (
+            f"Namaste {self.job.passenger_name}, {operator} ki {route} journey, bus {bus}, "
+            "ke liye ye short automated feedback call hai. Aapki overall journey kaisi rahi?"
+        )
+
+    def _closing_text(self) -> str:
+        lang = (self.job.preferred_language or "hi").split("-")[0]
+        return CLOSING_LINES.get(lang, CLOSING_LINES["hi"])
+
     async def _speak_opening(self):
         # small delay so the stream is fully established
         await asyncio.sleep(0.3)
-        opening = (
-            f"Namaste {self.job.passenger_name}, this is an automated feedback call from "
-            f"{self.operator.name if self.operator else 'your bus operator'} regarding your "
-            f"{self.trip.route_name if self.trip else ''} journey on bus "
-            f"{self.bus.bus_number if self.bus else ''}. How was your overall travel experience?"
-        )
+        opening = self._opening_text()
         await self._speak_text(opening, self.generation)
         self.transcript.append({"speaker": "agent", "text": opening, "timestamp_ms": self._elapsed_ms()})
 
@@ -360,9 +386,15 @@ class VoiceCallSession:
             "speaker": "passenger", "text": passenger_text, "timestamp_ms": self._elapsed_ms(),
         })
         self._turns += 1
-        if self._turns > MAX_TURNS or self._elapsed_ms() > 55_000:
+        if self._turns > MAX_TURNS or self._elapsed_ms() >= self._closing_start_ms():
             await self._say_goodbye()
             return
+        if self._response_task and not self._response_task.done():
+            self.generation += 1
+            self._response_task.cancel()
+            if self.pacer:
+                await self.pacer.purge()
+            await self._clear_audio()
         gen = self.generation
         self._response_task = asyncio.create_task(self._respond(passenger_text, gen))
 
@@ -402,13 +434,43 @@ class VoiceCallSession:
             log.error("LLM response error for job %s: %s", self.call_job_id, e)
 
     async def _say_goodbye(self):
-        closing = "Thank you so much for your valuable feedback. Have a great day ahead, goodbye!"
+        if self._goodbye_started or self._stopped.is_set():
+            return
+        self._goodbye_started = True
+        closing = self._closing_text()
         await self._speak_text(closing, self.generation)
         self.transcript.append({"speaker": "agent", "text": closing, "timestamp_ms": self._elapsed_ms()})
         if self.pacer:
             await self.pacer.drain()
         self._initiated_hangup = True
         self._stopped.set()
+
+    def _closing_start_ms(self) -> int:
+        from ..config import settings
+        return max(5_000, (settings.call_time_limit_seconds - CLOSING_BUFFER_SECONDS) * 1000)
+
+    async def _time_limit_watchdog(self):
+        try:
+            remaining = max(0.0, (self._closing_start_ms() - self._elapsed_ms()) / 1000)
+            await asyncio.sleep(remaining)
+            if not self._stopped.is_set() and not self._goodbye_started:
+                await self._force_goodbye()
+        except asyncio.CancelledError:
+            pass
+
+    async def _force_goodbye(self):
+        if self._stopped.is_set() or self._goodbye_started:
+            return
+        self.generation += 1
+        if self._response_task and not self._response_task.done():
+            self._response_task.cancel()
+        if self._debounce_task and not self._debounce_task.done():
+            self._debounce_task.cancel()
+        self._pending_finals.clear()
+        if self.pacer:
+            await self.pacer.purge()
+        await self._clear_audio()
+        await self._say_goodbye()
 
     async def _hangup_call(self):
         """End a keepCallAlive stream call through Plivo REST after AI-initiated goodbye."""

@@ -44,7 +44,7 @@ class Settings(BaseSettings):
     s3_region: str = "us-east-1"
     local_storage_dir: str = "./data/recordings"
 
-    call_time_limit_seconds: int = 65
+    call_time_limit_seconds: int = 60
     trai_window_start_hour: int = 9   # 09:00 IST
     trai_window_end_hour: int = 21    # 21:00 IST
     post_arrival_delay_minutes: int = 45
@@ -52,7 +52,7 @@ class Settings(BaseSettings):
     max_attempts: int = 2
     min_connected_seconds_for_review: int = 8
     active_call_timeout_seconds: int = 600
-    quota_reservation_seconds: int = 90  # 65s call cap rounded up to India 30/30 pulse
+    quota_reservation_seconds: int = 90  # call cap rounded up to India 30/30 pulse
 
     environment: str = "development"
 
