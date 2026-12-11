@@ -1,6 +1,6 @@
 # FleetVoice AI — Post-Journey Outbound AI Call Center
 
-Multi-tenant outbound AI voice feedback platform for Indian intercity bus operators (demo tenant: **Humsafar Travels**). Ingests post-trip passenger manifests, schedules paced outbound voice calls after bus arrival within TRAI commercial hours, conducts real-time multilingual conversations (Hindi / Marathi / English / Hinglish) over telephony WebSockets, records dual-channel stereo audio, extracts structured complaint intelligence with Gemini, fires urgent escalation webhooks, and serves a Next.js fleet analytics dashboard.
+Multi-tenant outbound AI voice feedback platform for Indian intercity bus operators (demo tenant: **Humsafar Travels**). Ingests post-trip passenger manifests, schedules paced outbound voice calls after bus arrival within TRAI commercial hours, conducts real-time multilingual conversations (Hindi / Marathi / English / Hinglish) over telephony WebSockets, records dual-channel stereo audio, extracts structured complaint intelligence with Sarvam, fires urgent escalation webhooks, and serves a Next.js fleet analytics dashboard.
 
 ## Architecture
 
@@ -16,14 +16,14 @@ manifest CSV/JSON ──► scheduler (45min post-arrival, TRAI 09:00–21:00 IS
                            │           │ μ-law◄►PCM codec             │
                            │           │ Sarvam streaming STT         │
                            │           │ instant barge-in (clearAudio)│
-                           │           │ Gemini sentence-chunked LLM  │
+                           │           │ Sarvam sentence-chunked LLM  │
                            │           │ Sarvam streaming TTS         │
                            │           │ 20ms paced outbound audio    │
                            │           │ stereo WAV recorder          │
                            │           └──────────────────────────────┘
                            │                        │
                            ▼                        ▼
-                     retry logic            Gemini structured extraction
+                     retry logic            Sarvam structured extraction
                      (+2h, TRAI-clamped)    ──► call_reviews ──► urgent webhook
                                                            │
                                                            ▼
@@ -31,7 +31,7 @@ manifest CSV/JSON ──► scheduler (45min post-arrival, TRAI 09:00–21:00 IS
 ```
 
 ### Latency design notes
-- **Sentence-chunked TTS**: Gemini streams tokens; each complete sentence (`. ? ! ।`) is immediately pushed to Sarvam streaming TTS — passengers hear the response start in well under a second rather than waiting for the full LLM completion.
+- **Sentence-chunked TTS**: Sarvam streams tokens; each complete sentence (`. ? ! ।`) is immediately pushed to Sarvam streaming TTS — passengers hear the response start in well under a second rather than waiting for the full LLM completion.
 - **Instant barge-in**: on `vad.speech_start`, the running TTS task is cancelled, the outbound pacer buffer is purged, and `clearAudio` is sent to Plivo. A generation counter invalidates any in-flight stale audio frames so old audio can never leak through after an interruption.
 - **Endpointing debounce**: consecutive `transcript.final` events within 600ms are merged into a single passenger turn — passengers pausing mid-sentence in Hindi don't get talked over.
 - **Outbound pacer**: audio leaves at strict realtime 20ms/frame regardless of TTS speed, keeping Plivo's jitter buffer shallow and barge-in responsive.
@@ -56,7 +56,7 @@ FleetVoice is a **multi-tenant SaaS**. Every operator (bus fleet company) is an 
 ## Quick start (Docker Compose)
 
 ```bash
-cp .env.example .env   # fill in PLIVO_AUTH_ID/TOKEN, SARVAM_API_KEY, GEMINI_API_KEY, JWT_SECRET
+cp .env.example .env   # fill in PLIVO_AUTH_ID/TOKEN, SARVAM_API_KEY, JWT_SECRET
 docker compose up --build -d     # the migrate service runs Alembic automatically
 docker compose exec backend python -m app.seed   # optional demo data; disabled in production
 ```
@@ -98,19 +98,19 @@ npm install && npm run dev          # dashboard on :3000
 ## TRAI compliance design
 - Calls only placed 09:00–21:00 IST; anything outside is deferred to 09:15 IST.
 - Service/feedback calls only — the system prompt explicitly forbids any promotional content.
-- Hard 65-second per-call time cap enforced at the telephony layer.
+- Hard 60-second per-call time cap enforced at the telephony layer.
 - CPS and concurrency caps per operator prevent carrier spam-flagging.
 
 ## Repository layout
 
-See `backend/app/` (FastAPI, SQLAlchemy, voice pipeline, workers) and `frontend/src/` (Next.js App Router dashboard). Tests in `backend/tests/` run entirely against in-process mock Plivo/Sarvam/Gemini servers — no vendor keys needed for CI.
+See `backend/app/` (FastAPI, SQLAlchemy, voice pipeline, workers) and `frontend/src/` (Next.js App Router dashboard). Tests in `backend/tests/` run entirely against in-process mock Plivo/Sarvam servers — no vendor keys needed for CI.
 
 ## Production configuration checklist
 
-1. Set `ENVIRONMENT=production`, a strong `JWT_SECRET`, HTTPS `PUBLIC_BASE_URL`, exact frontend origins in `CORS_ALLOWED_ORIGINS`, PostgreSQL `DATABASE_URL`, and shared Redis. Production startup fails fast if core Plivo/Sarvam/Gemini configuration is missing or SQLite is selected.
+1. Set `ENVIRONMENT=production`, a strong `JWT_SECRET`, HTTPS `PUBLIC_BASE_URL`, exact frontend origins in `CORS_ALLOWED_ORIGINS`, PostgreSQL `DATABASE_URL`, and shared Redis. Production startup fails fast if core Plivo/Sarvam configuration is missing or SQLite is selected.
 2. Provision real Plivo caller-ID numbers and put them in **Settings → Caller ID Pool**. The Plivo account API can authenticate even when no numbers are rented, but outbound calls require at least one number.
 3. Expose only the backend/frontend through a TLS reverse proxy. Compose binds PostgreSQL and Redis to localhost; do not publish them publicly. Recordings are stored in the private compose volume by default, or configure external private S3 with `S3_ENDPOINT_URL` and related settings.
 4. Configure Razorpay webhooks for `payment.captured`, `order.paid`, and `payment.failed` at `POST /api/v1/billing/webhook` with `RAZORPAY_WEBHOOK_SECRET`. Each captured order credits the purchased prepaid minute pack once; repeat purchases add more minutes without overwriting unused balance.
 5. Hybrid WhatsApp mode requires a Meta Cloud API access token, phone-number id, app secret, verify token, and an approved template. The current sender supplies four body parameters in this order: passenger first name, operator name, route, bus number; the template should ask the passenger to reply with a 1–5 rating. Replies are signature-verified. If no reply arrives within `WHATSAPP_RESPONSE_TIMEOUT_MINUTES` (default 120), the passenger falls back to voice. Replies that cannot be uniquely attributed to one tenant/job are ignored rather than risking cross-tenant mutation.
 6. Urgent escalation webhooks are signed. Receivers should verify `X-FleetVoice-Signature` as hex HMAC-SHA256 of `timestamp + "." + raw_body` using the tenant secret displayed in Settings, and reject old timestamps.
-7. Minutes are enforced before dialing using short-lived maximum-call reservations (default 90 seconds: the 65-second hard call cap rounded to India's 30/30 pulse), then settled from actual billed duration. This prevents concurrent calls from overshooting prepaid credit.
+7. Minutes are enforced before dialing using short-lived maximum-call reservations (default 90 seconds: the 60-second hard call cap conservatively rounded to India's 30/30 pulse), then settled from actual billed duration. This prevents concurrent calls from overshooting prepaid credit.

@@ -436,6 +436,7 @@ async def test_sarvam_structured_completion_payload_and_parse():
     assert result == {"ok": True}
     assert seen_payloads[0]["model"] == "sarvam-105b"
     assert seen_payloads[0]["response_format"]["type"] == "json_schema"
+    assert seen_payloads[0]["response_format"]["json_schema"]["strict"] is True
 
 
 def test_extracted_language_labels_are_normalized():

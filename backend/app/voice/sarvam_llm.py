@@ -126,12 +126,14 @@ async def complete_sarvam_json(
     if client_factory is None and not settings.sarvam_api_key:
         raise RuntimeError("SARVAM_API_KEY is required for structured extraction")
     factory = client_factory or _default_client_factory
+    json_schema = dict(schema)
+    json_schema.setdefault("strict", True)
     payload = {
         "model": model or settings.sarvam_extraction_model,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": temperature,
         "max_tokens": max_tokens,
-        "response_format": {"type": "json_schema", "json_schema": schema},
+        "response_format": {"type": "json_schema", "json_schema": json_schema},
     }
     async with factory() as client:
         resp = await client.post(
