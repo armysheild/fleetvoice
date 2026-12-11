@@ -16,9 +16,10 @@ class Settings(BaseSettings):
     sarvam_api_key: str = ""
     sarvam_stt_ws_url: str = "wss://api.sarvam.ai/speech-to-text-realtime/ws"
     sarvam_tts_ws_url: str = "wss://api.sarvam.ai/text-to-speech/ws?model=bulbul:v4-flash"
+    sarvam_chat_api_url: str = "https://api.sarvam.ai/v2/chat/completions"
+    sarvam_conversation_model: str = "sarvam-105b-conversations"
+    sarvam_extraction_model: str = "sarvam-105b"
 
-    gemini_api_key: str = ""
-    gemini_model: str = "gemini-3-flash-preview"
 
     razorpay_key_id: str = ""
     razorpay_key_secret: str = ""

@@ -1,6 +1,6 @@
 """Post-call structured extraction and urgent escalation.
 
-Runs Gemini structured output over the saved transcript, persists a
+Runs Sarvam structured output over the saved transcript, persists a
 CallReview, and fires signed/retried operator escalation notifications.
 """
 import asyncio
@@ -55,27 +55,17 @@ def _format_transcript(transcript: list[dict]) -> str:
     return "\n".join(lines)
 
 
-async def extract_with_gemini(transcript: list[dict], client_factory=None) -> ExtractedReview:
-    """Run structured extraction. Injectable client factory for tests."""
-    if client_factory is None:
-        def client_factory():
-            from google import genai  # lazy import
-            return genai.Client(api_key=settings.gemini_api_key,
-                                http_options={"api_version": "v1beta", "timeout": 30000})
+async def extract_with_sarvam(transcript: list[dict], client_factory=None) -> ExtractedReview:
+    """Run structured extraction. Injectable HTTP client factory for tests."""
+    from ..voice.sarvam_llm import complete_sarvam_json
 
-    client = client_factory()
-    prompt = EXTRACTION_PROMPT.format(transcript=_format_transcript(transcript))
-    response = await client.aio.models.generate_content(
-        model=settings.gemini_model,
-        contents=prompt,
-        config={
-            "response_mime_type": "application/json",
-            "response_schema": ExtractedReview,
-            "temperature": 0.1,
-            "thinking_config": {"thinking_level": "LOW"},
-        },
+    schema = ExtractedReview.model_json_schema()
+    schema["additionalProperties"] = False
+    data = await complete_sarvam_json(
+        EXTRACTION_PROMPT.format(transcript=_format_transcript(transcript)),
+        {"name": "extracted_review", "schema": schema},
+        client_factory=client_factory,
     )
-    data = json.loads(response.text)
     return ExtractedReview.model_validate(data)
 
 
@@ -118,7 +108,7 @@ async def _run_extraction_locked(call_job_id: str, client_factory=None) -> bool:
             return False
 
         try:
-            extracted = await extract_with_gemini(transcript, client_factory)
+            extracted = await extract_with_sarvam(transcript, client_factory)
         except Exception as e:
             log.error("extraction failed for job %s: %s", call_job_id, e)
             await schedule_extraction_backoff(call_job_id)

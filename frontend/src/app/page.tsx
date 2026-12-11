@@ -11,7 +11,7 @@ const steps = [
   },
   {
     title: "AI understands the review",
-    text: "Speech-to-text, a Gemini voice agent and structured extraction turn conversations into ratings, sentiment, issue tags, summaries and urgency.",
+    text: "Speech-to-text, a Sarvam voice agent and structured extraction turn conversations into ratings, sentiment, issue tags, summaries and urgency.",
   },
   {
     title: "Operations act immediately",

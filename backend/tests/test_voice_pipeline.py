@@ -2,7 +2,7 @@
 
 Topology:
   test Plivo client <-> FastAPI /ws/call/<job> <-> mock Sarvam STT/TTS servers
-                                              <-> fake Gemini sentence stream
+                                              <-> fake Sarvam sentence stream
 
 Verifies: greeting playback, media decode, transcript-driven response,
 sentence-chunked TTS playback, instant barge-in (clearAudio), stereo WAV
@@ -74,7 +74,7 @@ async def mock_tts_handler(ws):
         pass
 
 
-async def fake_sentence_chunks(conversation, system_prompt, client_factory=None):
+async def fake_sentence_chunks(conversation, system_prompt, client_factory=None, session_id=None):
     yield "Sunke bahut accha laga ki safar acha raha."
     yield "Kya AC cooling aur cleanliness bhi theek thi?"
 
@@ -188,7 +188,7 @@ async def test_full_voice_pipeline(monkeypatch, tmp_path):
             response_msgs = await collect(4.0)
             response_audio = [m for m in response_msgs if m.get("event") == "playAudio"]
             assert len(response_audio) > 5, "expected response audio after transcript final"
-            # both fake-gemini sentences were synthesized as separate chunks
+            # both fake-Sarvam sentences were synthesized as separate chunks
             assert "Sunke bahut accha laga ki safar acha raha." in tts_received_texts
             assert "Kya AC cooling aur cleanliness bhi theek thi?" in tts_received_texts
 
@@ -266,8 +266,8 @@ async def test_extraction_heuristics():
     assert apply_extraction_heuristics(r3).urgent_escalation is False
 
 
-async def test_extraction_end_to_end_with_mock_gemini():
-    """Full extraction: mock Gemini returns structured JSON for a Hinglish transcript;
+async def test_extraction_end_to_end_with_mock_sarvam():
+    """Full extraction: mock Sarvam returns structured JSON for a Hinglish transcript;
     review is persisted and escalation webhook payload is correct."""
     import app.workers.extractor as ex
     from app.redis_client import save_transcript
@@ -277,18 +277,30 @@ async def test_extraction_end_to_end_with_mock_gemini():
         {"speaker": "passenger", "text": "Bahut kharab! Driver rash driving kar raha tha, hum dar gaye.", "timestamp_ms": 3000},
     ]
 
-    class FakeAioModels:
-        async def generate_content(self, model, contents, config):
-            class Resp:
-                text = json.dumps({
-                    "rating": 1, "sentiment": "URGENT", "issue_tags": ["RASH_DRIVING"],
-                    "urgent_escalation": True, "detected_language": "hi-IN",
-                    "ai_summary": "Passenger reported dangerous rash driving and felt unsafe.",
-                })
-            return Resp()
+    class FakeResponse:
+        status_code = 200
+
+        def __init__(self, content):
+            self.text = content
+
+        def json(self):
+            return {"choices": [{"message": {"content": self.text}}]}
 
     class FakeClient:
-        aio = type("Aio", (), {"models": FakeAioModels()})()
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            return FakeResponse(json_module.dumps({
+                "rating": 1, "sentiment": "URGENT", "issue_tags": ["RASH_DRIVING"],
+                "urgent_escalation": True, "detected_language": "hi-IN",
+                "ai_summary": "Passenger reported dangerous rash driving and felt unsafe.",
+            }))
+
+    json_module = json
 
     async with SessionLocal() as db:
         op = Operator(name="Humsafar", slug="humsafar-travels", routing_mode=RoutingMode.ALL_VOICE,
@@ -369,3 +381,58 @@ async def test_force_goodbye_cancels_active_response():
 
     assert calls == ["clear", "goodbye"]
     assert session._response_task.cancelled
+
+
+async def test_sarvam_streaming_sse_and_sentence_chunking():
+    import httpx
+    from app.voice.sarvam_llm import sentence_chunks
+
+    seen_payloads = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        seen_payloads.append(payload)
+        events = [
+            {"choices": [{"delta": {"content": "Bahut acha"}, "finish_reason": None}]},
+            {"choices": [{"delta": {"content": " laga. AC kaisa"}, "finish_reason": None}]},
+            {"choices": [{"delta": {"content": " tha?"}, "finish_reason": None}]},
+            {"choices": [], "usage": {"total_tokens": 12}},
+        ]
+        body = "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+        return httpx.Response(200, text=body, headers={"Content-Type": "text/event-stream"})
+
+    def factory():
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    sentences = [
+        s async for s in sentence_chunks(
+            [{"speaker": "passenger", "text": "safar accha tha"}],
+            "system", client_factory=factory, session_id="call-1",
+        )
+    ]
+    assert sentences == ["Bahut acha laga.", "AC kaisa tha?"]
+    assert seen_payloads[0]["model"] == "sarvam-105b-conversations"
+    assert seen_payloads[0]["stream"] is True
+    assert seen_payloads[0]["messages"][0] == {"role": "system", "content": "system"}
+
+
+async def test_sarvam_structured_completion_payload_and_parse():
+    import httpx
+    from app.voice.sarvam_llm import complete_sarvam_json
+
+    seen_payloads = []
+
+    def handler(request):
+        seen_payloads.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": '{"ok": true}'}}],
+        })
+
+    def factory():
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    schema = {"name": "test_result", "schema": {"type": "object"}}
+    result = await complete_sarvam_json("prompt", schema, client_factory=factory)
+    assert result == {"ok": True}
+    assert seen_payloads[0]["model"] == "sarvam-105b"
+    assert seen_payloads[0]["response_format"]["type"] == "json_schema"

@@ -7,7 +7,7 @@ import { apiPost, apiWsUrl, getToken } from "@/lib/api";
  * Live browser demo: the browser becomes the phone.
  * Microphone PCM is streamed to the backend and recognized by the same Sarvam
  * realtime STT client used by production telephony calls; the conversation
- * brain is the same /api/v1/demo/chat endpoint backed by Gemini.
+ * brain is the same /api/v1/demo/chat endpoint backed by Sarvam LLM.
  */
 
 interface Turn {
@@ -350,7 +350,7 @@ export default function DemoPage() {
         <h1 className="text-2xl font-bold">Live Voice Demo</h1>
         <p className="mt-1 text-sm text-slate-400">
           Your browser becomes the phone. Microphone audio is recognized by the production Sarvam STT path,
-          and replies use the production Gemini conversation logic. Allow microphone access when prompted.
+          and replies use the production Sarvam conversation logic. Allow microphone access when prompted.
         </p>
       </div>
 
@@ -406,7 +406,7 @@ export default function DemoPage() {
       <div className="rounded-lg bg-slate-900/40 p-4 text-xs text-slate-500">
         <span className="font-medium text-slate-400">How this maps to production:</span> this demo now sends
         browser microphone PCM into the same Sarvam realtime STT client used by Plivo calls, then uses the
-        same Gemini conversation prompt and turn structure. Only the final audio playback transport differs:
+        same Sarvam conversation prompt and turn structure. Only the final audio playback transport differs:
         production calls use Plivo/Sarvam TTS, while this browser demo uses browser speech synthesis.
       </div>
     </div>

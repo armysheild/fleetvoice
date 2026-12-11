@@ -1,7 +1,7 @@
 """Bidirectional Plivo WebSocket call handler.
 
 Owns the full low-latency turn loop:
-  Plivo media (mulaw 8k) -> decode -> Sarvam STT -> transcripts -> Gemini
+  Plivo media (mulaw 8k) -> decode -> Sarvam STT -> transcripts -> Sarvam LLM
   -> sentence chunks -> Sarvam TTS -> paced 20ms outbound frames -> Plivo.
 
 Key design decisions:
@@ -30,7 +30,7 @@ from ..models import Bus, CallJob, CallStatus, Operator, Trip
 from ..redis_client import save_transcript
 from ..storage import put_recording
 from .codec import mulaw_to_pcm16, pcm16_to_mulaw
-from .gemini_stream import build_system_prompt, sentence_chunks
+from .sarvam_llm import build_system_prompt, sentence_chunks
 from .recorder import BYTES_PER_FRAME, StereoRecorder
 from .sarvam_client import SarvamSTTClient, SarvamTTSClient
 
@@ -105,12 +105,12 @@ class OutboundPacer:
 class VoiceCallSession:
     def __init__(self, ws: WebSocket, call_job_id: str,
                  stt_factory=SarvamSTTClient, tts_factory=SarvamTTSClient,
-                 gemini_client_factory=None):
+                 llm_client_factory=None):
         self.ws = ws
         self.call_job_id = call_job_id
         self.stt_factory = stt_factory
         self.tts_factory = tts_factory
-        self.gemini_client_factory = gemini_client_factory
+        self.llm_client_factory = llm_client_factory
 
         self.stream_id: Optional[str] = None
         # drachtio is only the WebSocket subprotocol used by Plivo's media
@@ -412,7 +412,8 @@ class VoiceCallSession:
         try:
             chunks = sentence_chunks(
                 self.transcript, self._system_prompt(),
-                client_factory=self.gemini_client_factory,
+                client_factory=self.llm_client_factory,
+                session_id=self.call_job_id,
             )
             async for sentence in chunks:
                 if generation != self.generation or self._stopped.is_set():

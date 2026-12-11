@@ -11,7 +11,7 @@ os.environ["PUBLIC_BASE_URL"] = "http://localhost:8000"
 # credentials, but webhook/voice tests expect unsigned-development behavior unless
 # they explicitly monkeypatch credentials.
 for _key in (
-    "PLIVO_AUTH_ID", "PLIVO_AUTH_TOKEN", "SARVAM_API_KEY", "GEMINI_API_KEY",
+    "PLIVO_AUTH_ID", "PLIVO_AUTH_TOKEN", "SARVAM_API_KEY",
     "RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "RAZORPAY_WEBHOOK_SECRET",
     "WHATSAPP_ACCESS_TOKEN", "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_APP_SECRET",
 ):

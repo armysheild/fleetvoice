@@ -1,7 +1,5 @@
-"""Browser live-demo endpoint: runs the exact production conversation logic
-(system prompt, turn structure, sentence chunking) through Gemini — the same
-brain as real telephony calls. Speech transport happens in the browser via the
-Web Speech API instead of Plivo/Sarvam.
+"""Browser live-demo endpoint: runs the production Sarvam LLM conversation
+logic with authenticated Sarvam microphone streaming.
 """
 import logging
 
@@ -20,7 +18,7 @@ from ..database import SessionLocal, get_db
 from ..models import User
 from ..redis_client import fixed_window_allow, get_redis
 from ..voice.codec import pcm16_to_mulaw
-from ..voice.gemini_stream import build_system_prompt
+from ..voice.sarvam_llm import build_system_prompt
 from ..voice.sarvam_client import SarvamSTTClient
 
 log = logging.getLogger(__name__)
@@ -46,10 +44,16 @@ class DemoChatResponse(BaseModel):
     engine: str
 
 
-def opening_greeting(passenger_name: str, route_name: str, bus_number: str, operator_name: str) -> str:
+def opening_greeting(passenger_name: str, route_name: str, bus_number: str, operator_name: str,
+                     language: str = "hi-IN") -> str:
+    if language.startswith("en"):
+        return (
+            f"Namaste {passenger_name}, this is a short automated feedback call from "
+            f"{operator_name} for your {route_name} journey on bus {bus_number}. How was your overall journey?"
+        )
     return (
-        f"Namaste {passenger_name}, this is an automated feedback call from {operator_name} "
-        f"regarding your {route_name} journey on bus {bus_number}. How was your overall travel experience?"
+        f"Namaste {passenger_name}, {operator_name} ki {route_name} journey, bus {bus_number}, "
+        "ke liye ye short automated feedback call hai. Aapki overall journey kaisi rahi?"
     )
 
 
@@ -82,9 +86,9 @@ async def demo_chat(payload: DemoChatRequest, user: User = Depends(get_current_u
         driver_name=payload.driver_name,
     )
 
-    if not settings.gemini_api_key:
+    if not settings.sarvam_api_key:
         return DemoChatResponse(
-            reply="Demo brain offline: the platform needs a GEMINI_API_KEY configured.",
+            reply="Demo brain offline: the platform needs a SARVAM_API_KEY configured.",
             engine="unavailable",
         )
 
@@ -92,10 +96,10 @@ async def demo_chat(payload: DemoChatRequest, user: User = Depends(get_current_u
     if convo and convo[-1]["speaker"] != "passenger":
         raise HTTPException(422, "conversation must end with a passenger turn")
     parts = []
-    from ..voice.gemini_stream import sentence_chunks
-    async for sentence in sentence_chunks(convo, system_prompt):
+    from ..voice.sarvam_llm import sentence_chunks
+    async for sentence in sentence_chunks(convo, system_prompt, session_id=f"demo-{user.id}"):
         parts.append(sentence)
-    return DemoChatResponse(reply=" ".join(parts) or "Sorry, could you repeat that?", engine="gemini")
+    return DemoChatResponse(reply=" ".join(parts) or "Sorry, could you repeat that?", engine="sarvam")
 
 
 async def _websocket_user(ticket: str) -> User | None:

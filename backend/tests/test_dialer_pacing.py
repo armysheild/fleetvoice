@@ -1,4 +1,6 @@
 from datetime import datetime, timedelta, timezone
+
+from app.config import settings
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -151,7 +153,7 @@ async def test_dialer_respects_cps_and_concurrency():
 
     # correct plivo payload shape
     _, payload = placed_payloads[0]
-    assert payload["time_limit"] == 65
+    assert payload["time_limit"] == settings.call_time_limit_seconds
     assert "answer_url" in payload and "call_job_id=" in payload["answer_url"]
     assert "hangup_url" in payload
 

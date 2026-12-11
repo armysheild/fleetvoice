@@ -22,7 +22,7 @@ def validate_production_config():
     if settings.environment != "production":
         return
     missing = []
-    for name in ("plivo_auth_id", "plivo_auth_token", "sarvam_api_key", "gemini_api_key"):
+    for name in ("plivo_auth_id", "plivo_auth_token", "sarvam_api_key"):
         if not getattr(settings, name):
             missing.append(name.upper())
     if missing:
