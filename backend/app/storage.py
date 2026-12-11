@@ -55,19 +55,25 @@ def _local_path(key: str) -> str:
     return path
 
 
+def _s3_client(public: bool = False):
+    import boto3  # lazy
+    from botocore.config import Config
+
+    return boto3.client(
+        "s3",
+        endpoint_url=(settings.s3_public_endpoint_url or settings.s3_endpoint_url) if public else settings.s3_endpoint_url,
+        aws_access_key_id=settings.s3_access_key,
+        aws_secret_access_key=settings.s3_secret_key,
+        region_name=settings.s3_region,
+        config=Config(s3={"addressing_style": "path"}),
+    )
+
+
 def put_recording(key: str, data: bytes) -> str:
     """Store recording bytes under key. Returns the storage key."""
     _safe_key(key)
     if settings.s3_endpoint_url:
-        import boto3  # lazy
-        client = boto3.client(
-            "s3",
-            endpoint_url=settings.s3_endpoint_url,
-            aws_access_key_id=settings.s3_access_key,
-            aws_secret_access_key=settings.s3_secret_key,
-            region_name=settings.s3_region,
-        )
-        client.put_object(Bucket=settings.s3_bucket, Key=key, Body=data, ContentType="audio/wav")
+        _s3_client().put_object(Bucket=settings.s3_bucket, Key=key, Body=data, ContentType="audio/wav")
         return key
     path = _local_path(key)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -79,15 +85,7 @@ def put_recording(key: str, data: bytes) -> str:
 def get_recording_bytes(key: str) -> bytes:
     _safe_key(key)
     if settings.s3_endpoint_url:
-        import boto3
-        client = boto3.client(
-            "s3",
-            endpoint_url=settings.s3_endpoint_url,
-            aws_access_key_id=settings.s3_access_key,
-            aws_secret_access_key=settings.s3_secret_key,
-            region_name=settings.s3_region,
-        )
-        obj = client.get_object(Bucket=settings.s3_bucket, Key=key)
+        obj = _s3_client().get_object(Bucket=settings.s3_bucket, Key=key)
         return obj["Body"].read()
     with open(_local_path(key), "rb") as f:
         return f.read()
@@ -97,15 +95,7 @@ def presigned_url(key: str, expires: int = 3600) -> str:
     """Return a time-limited URL the dashboard can use to stream the recording."""
     _safe_key(key)
     if settings.s3_endpoint_url:
-        import boto3
-        client = boto3.client(
-            "s3",
-            endpoint_url=settings.s3_public_endpoint_url or settings.s3_endpoint_url,
-            aws_access_key_id=settings.s3_access_key,
-            aws_secret_access_key=settings.s3_secret_key,
-            region_name=settings.s3_region,
-        )
-        return client.generate_presigned_url(
+        return _s3_client(public=True).generate_presigned_url(
             "get_object",
             Params={"Bucket": settings.s3_bucket, "Key": key},
             ExpiresIn=expires,
