@@ -73,8 +73,11 @@ def put_recording(key: str, data: bytes) -> str:
     """Store recording bytes under key. Returns the storage key."""
     _safe_key(key)
     if settings.s3_endpoint_url:
-        _s3_client().put_object(Bucket=settings.s3_bucket, Key=key, Body=data, ContentType="audio/wav")
-        return key
+        try:
+            _s3_client().put_object(Bucket=settings.s3_bucket, Key=key, Body=data, ContentType="audio/wav")
+            return key
+        except Exception:
+            log.exception("S3 recording upload failed; falling back to local storage")
     path = _local_path(key)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as f:
@@ -84,17 +87,23 @@ def put_recording(key: str, data: bytes) -> str:
 
 def get_recording_bytes(key: str) -> bytes:
     _safe_key(key)
+    path = _local_path(key)
     if settings.s3_endpoint_url:
-        obj = _s3_client().get_object(Bucket=settings.s3_bucket, Key=key)
-        return obj["Body"].read()
-    with open(_local_path(key), "rb") as f:
+        try:
+            obj = _s3_client().get_object(Bucket=settings.s3_bucket, Key=key)
+            return obj["Body"].read()
+        except Exception:
+            if not os.path.exists(path):
+                raise
+            log.exception("S3 recording read failed; falling back to local storage")
+    with open(path, "rb") as f:
         return f.read()
 
 
 def presigned_url(key: str, expires: int = 3600) -> str:
     """Return a time-limited URL the dashboard can use to stream the recording."""
     _safe_key(key)
-    if settings.s3_endpoint_url:
+    if settings.s3_endpoint_url and not os.path.exists(_local_path(key)):
         return _s3_client(public=True).generate_presigned_url(
             "get_object",
             Params={"Bucket": settings.s3_bucket, "Key": key},
