@@ -114,9 +114,7 @@ async def call_ws(ws: WebSocket, call_job_id: str):
 
 @app.get("/media/{key:path}")
 async def serve_media(key: str, expires: int = 0, signature: str = ""):
-    """Signed local-storage recording streaming (used when no S3 endpoint is configured)."""
-    if settings.s3_endpoint_url:
-        return JSONResponse({"error": "use presigned S3 urls"}, status_code=404)
+    """Signed recording streaming for local objects and S3 fallback files."""
     if not verify_media_signature(key, expires, signature):
         return JSONResponse({"error": "invalid or expired recording url"}, status_code=403)
     try:
