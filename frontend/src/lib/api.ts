@@ -8,7 +8,10 @@ function resolveApiBase(): string {
   if (window.location.hostname.endsWith(".devinapps.com")) {
     return `${window.location.origin}/__devin/port/8000`;
   }
-  return "http://localhost:8000";
+  if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
+    return "http://localhost:8000";
+  }
+  return window.location.origin;
 }
 
 export function apiBase(): string {

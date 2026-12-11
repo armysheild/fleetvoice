@@ -99,7 +99,7 @@ export default function LoginPage() {
             </button>
           </form>
 
-          {mode === "login" && (
+          {mode === "login" && process.env.NEXT_PUBLIC_SHOW_DEMO_CREDS === "true" && (
             <div className="mt-5 rounded-lg bg-slate-950/80 p-3 text-xs text-slate-500">
               <span className="text-slate-400 font-medium">Demo account:</span> demo@humsafar.in / demo1234
             </div>

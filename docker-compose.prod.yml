@@ -16,6 +16,7 @@ services:
       context: ./frontend
       args:
         NEXT_PUBLIC_API_URL: https://${DOMAIN}
+        NEXT_PUBLIC_SHOW_DEMO_CREDS: "false"
 
   caddy:
     restart: unless-stopped
