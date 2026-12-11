@@ -436,3 +436,12 @@ async def test_sarvam_structured_completion_payload_and_parse():
     assert result == {"ok": True}
     assert seen_payloads[0]["model"] == "sarvam-105b"
     assert seen_payloads[0]["response_format"]["type"] == "json_schema"
+
+
+def test_extracted_language_labels_are_normalized():
+    from app.workers.extractor import normalize_detected_language
+
+    assert normalize_detected_language("Hinglish") == "hi-IN"
+    assert normalize_detected_language("hindi") == "hi-IN"
+    assert normalize_detected_language("Marathi") == "mr-IN"
+    assert normalize_detected_language("en") == "en-IN"

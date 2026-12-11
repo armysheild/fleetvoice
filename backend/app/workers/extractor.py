@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -41,6 +42,11 @@ Extract structured feedback. Rating guidance:
 
 Set urgent_escalation=true if: lost luggage, rash/dangerous driving, any safety threat, harassment, or rating is 1.
 issue_tags must come only from the allowed enum. Use NONE only if the passenger raised no issues.
+detected_language must be a BCP-47 Indian locale such as hi-IN, mr-IN, or en-IN; use hi-IN for Hindi/Hinglish and mr-IN for Marathi mixed with Hindi or English.
+
+Calibration examples:
+- Passenger: "Bahut kharab! Driver rash driving kar raha tha, hum dar gaye." -> rating 1, sentiment URGENT, issue_tags [RASH_DRIVING], urgent_escalation true.
+- Passenger: "Safar accha tha bas AC slow tha." -> rating 3, sentiment NEUTRAL, issue_tags [AC_COOLING], urgent_escalation false.
 
 Transcript:
 {transcript}
@@ -55,6 +61,22 @@ def _format_transcript(transcript: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def normalize_detected_language(value: str) -> str:
+    """Normalize loose LLM language labels to the BCP-47 locales used by analytics."""
+    raw = (value or "").strip().lower().replace("_", "-")
+    if raw in {"hi", "hi-in", "hindi", "hinglish", "hindlish"} or "hinglish" in raw:
+        return "hi-IN"
+    if raw in {"mr", "mr-in", "marathi"}:
+        return "mr-IN"
+    if raw in {"en", "en-in", "english"}:
+        return "en-IN"
+    if re.fullmatch(r"[a-z]{2}-[a-z]{2}", raw):
+        return f"{raw[:2]}-{raw[3:].upper()}"
+    if re.fullmatch(r"[a-z]{2}", raw):
+        return f"{raw}-IN"
+    return "hi-IN"
+
+
 async def extract_with_sarvam(transcript: list[dict], client_factory=None) -> ExtractedReview:
     """Run structured extraction. Injectable HTTP client factory for tests."""
     from ..voice.sarvam_llm import complete_sarvam_json
@@ -66,7 +88,9 @@ async def extract_with_sarvam(transcript: list[dict], client_factory=None) -> Ex
         {"name": "extracted_review", "schema": schema},
         client_factory=client_factory,
     )
-    return ExtractedReview.model_validate(data)
+    extracted = ExtractedReview.model_validate(data)
+    extracted.detected_language = normalize_detected_language(extracted.detected_language)
+    return extracted
 
 
 def apply_extraction_heuristics(review: ExtractedReview) -> ExtractedReview:
