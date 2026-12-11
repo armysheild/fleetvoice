@@ -30,12 +30,12 @@ export default function TestCallDrawer({ open, onClose }: { open: boolean; onClo
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-sm" onClick={onClose}>
-      <div className="h-full w-full max-w-md border-l border-slate-700 bg-[#070b18] p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+      <div className="h-full w-full max-w-md border-l border-slate-300 bg-white p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-6 flex items-center justify-between">
           <div><div className="page-eyebrow">controlled live test</div><h2 className="mt-1 text-2xl font-bold tracking-tight">Test Call Now</h2></div>
           <button onClick={onClose} className="ghost-button">Close</button>
         </div>
-        <p className="mb-4 text-sm text-slate-400">
+        <p className="mb-4 text-sm text-slate-600">
           Place an immediate live outbound call to your own phone and talk to the AI feedback agent.
           The dialer picks it up within seconds.
         </p>
@@ -58,7 +58,7 @@ export default function TestCallDrawer({ open, onClose }: { open: boolean; onClo
                 />
               </div>
             ))}
-            {state === "error" && <div className="text-sm text-red-400">{error}</div>}
+            {state === "error" && <div className="text-sm text-red-600">{error}</div>}
             <button type="submit" disabled={state === "sending"}
               className="action-button w-full disabled:opacity-50">
               {state === "sending" ? "Placing call…" : "Call me now"}
@@ -66,10 +66,10 @@ export default function TestCallDrawer({ open, onClose }: { open: boolean; onClo
           </form>
         ) : (
           <div className="rounded-xl border border-emerald-400/25 bg-emerald-400/10 p-5 space-y-2">
-            <div className="font-semibold text-emerald-300">Call queued successfully</div>
-            <div className="text-sm text-slate-300">Job ID: <span className="font-mono text-xs">{result!.id}</span></div>
-            <div className="text-sm text-slate-300">Dialing: <span className="font-mono">{result!.passenger_phone}</span></div>
-            <div className="text-sm text-slate-400">Keep your phone handy — the AI agent will greet you by name and ask about your {form.route_name} journey.</div>
+            <div className="font-semibold text-emerald-700">Call queued successfully</div>
+            <div className="text-sm text-slate-700">Job ID: <span className="font-mono text-xs">{result!.id}</span></div>
+            <div className="text-sm text-slate-700">Dialing: <span className="font-mono">{result!.passenger_phone}</span></div>
+            <div className="text-sm text-slate-600">Keep your phone handy — the AI agent will greet you by name and ask about your {form.route_name} journey.</div>
             <button onClick={() => { setState("idle"); onClose(); }}
               className="ghost-button mt-2">Done</button>
           </div>

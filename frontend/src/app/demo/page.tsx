@@ -334,7 +334,7 @@ export default function DemoPage() {
 
   if (!supported) {
     return (
-      <div className="panel mx-auto max-w-xl p-6 text-sm text-red-200">
+      <div className="panel mx-auto max-w-xl p-6 text-sm text-red-700">
         This demo needs a browser with microphone capture, WebSocket and speech synthesis support. Use current Chrome or Edge and allow microphone access.
       </div>
     );
@@ -352,14 +352,14 @@ export default function DemoPage() {
         </div>
         <div className="metric-card min-w-40">
           <div className="metric-label">engine state</div>
-          <div className={`mt-3 text-xl font-bold tracking-tight ${active ? "text-blue-300" : "text-emerald-300"}`}>{active ? "active" : "ready"}</div>
+          <div className={`mt-3 text-xl font-bold tracking-tight ${active ? "text-blue-700" : "text-emerald-700"}`}>{active ? "active" : "ready"}</div>
           <div className="metric-sub">{language} · sarvam realtime</div>
         </div>
       </header>
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-[.9fr_1.1fr]">
         <section className="panel overflow-hidden">
-          <div className="border-b border-slate-800/80 px-5 py-4">
+          <div className="border-b border-slate-200/80 px-5 py-4">
             <h2 className="panel-title">Voice session</h2>
             <p className="panel-caption">Microphone → Saaras realtime STT → Sarvam conversation → browser speech output.</p>
           </div>
@@ -372,8 +372,8 @@ export default function DemoPage() {
                 </div>
               </div>
             </div>
-            <div className="mono mt-7 text-[10px] font-semibold uppercase tracking-[0.14em] text-blue-300">{stateLabel[callState]}</div>
-            {interim && <div className="mt-4 max-w-md rounded-xl border border-emerald-400/20 bg-emerald-400/8 px-4 py-3 text-sm italic text-emerald-200">“{interim}”</div>}
+            <div className="mono mt-7 text-[10px] font-semibold uppercase tracking-[0.14em] text-blue-700">{stateLabel[callState]}</div>
+            {interim && <div className="mt-4 max-w-md rounded-xl border border-emerald-400/20 bg-emerald-400/8 px-4 py-3 text-sm italic text-emerald-700">“{interim}”</div>}
 
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
               {callState === "idle" || callState === "ended" ? (
@@ -390,17 +390,17 @@ export default function DemoPage() {
               )}
             </div>
             <div className="mono mt-5 flex flex-wrap justify-center gap-2 text-[9px] uppercase tracking-[0.08em] text-slate-500">
-              <span className="rounded-full border border-slate-800 px-2 py-1">mic pcm 8khz</span>
-              <span className="rounded-full border border-slate-800 px-2 py-1">saaras v4</span>
-              <span className="rounded-full border border-slate-800 px-2 py-1">production prompt</span>
+              <span className="rounded-full border border-slate-200 px-2 py-1">mic pcm 8khz</span>
+              <span className="rounded-full border border-slate-200 px-2 py-1">saaras v4</span>
+              <span className="rounded-full border border-slate-200 px-2 py-1">production prompt</span>
             </div>
             {engine && <div className="mono mt-4 text-[10px] uppercase tracking-[0.08em] text-slate-500">brain: {engine}</div>}
-            {error && <div className="mt-4 max-w-md rounded-xl border border-red-400/25 bg-red-400/10 px-4 py-3 text-sm text-red-200">{error}</div>}
+            {error && <div className="mt-4 max-w-md rounded-xl border border-red-400/25 bg-red-400/10 px-4 py-3 text-sm text-red-700">{error}</div>}
           </div>
         </section>
 
         <section className="panel flex min-h-[620px] flex-col overflow-hidden">
-          <div className="flex items-center justify-between border-b border-slate-800/80 px-5 py-4">
+          <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4">
             <div>
               <h2 className="panel-title">Conversation transcript</h2>
               <p className="panel-caption">Live turns appear exactly as the browser demo hears and speaks them.</p>
@@ -410,13 +410,14 @@ export default function DemoPage() {
           <div className="flex-1 space-y-3 overflow-y-auto p-5">
             {turns.length === 0 && (
               <div className="flex h-full flex-col items-center justify-center text-center">
-                <div className="mono rounded-full border border-slate-800 px-3 py-1 text-[9px] uppercase tracking-[0.12em] text-slate-500">waiting for session</div>
+                <div className="empty-wave scale-90" aria-hidden="true"><span /><span /><span /><span /><span /></div>
+                <div className="mono rounded-full border border-slate-200 px-3 py-1 text-[9px] uppercase tracking-[0.12em] text-slate-500">waiting for session</div>
                 <p className="mt-4 max-w-sm text-sm leading-relaxed text-slate-500">Start the demo and speak naturally in Hindi, Marathi, English or Hinglish. This transcript will become a live voice conversation.</p>
               </div>
             )}
             {turns.map((t, i) => (
               <div key={i} className={`flex ${t.speaker === "agent" ? "justify-start" : "justify-end"}`}>
-                <div className={`max-w-[82%] rounded-2xl border px-4 py-3 text-sm leading-relaxed ${t.speaker === "agent" ? "border-slate-800 bg-slate-900" : "border-emerald-400/20 bg-emerald-400/10"}`}>
+                <div className={`max-w-[82%] rounded-2xl border px-4 py-3 text-sm leading-relaxed ${t.speaker === "agent" ? "border-slate-200 bg-white" : "border-emerald-400/20 bg-emerald-400/10"}`}>
                   <div className="mono mb-1 text-[9px] uppercase tracking-[0.1em] text-slate-500">
                     {t.speaker === "agent" ? "ai agent" : "you"}
                   </div>
@@ -430,7 +431,7 @@ export default function DemoPage() {
 
       <section className="panel panel-inner">
         <div className="mono mb-2 text-[9px] uppercase tracking-[0.12em] text-slate-500">production mapping</div>
-        <p className="max-w-4xl text-sm leading-relaxed text-slate-400">
+        <p className="max-w-4xl text-sm leading-relaxed text-slate-600">
           This demo sends browser microphone PCM into the same Sarvam realtime STT client used by Plivo calls, then uses the same Sarvam conversation prompt and turn structure. Only final playback transport differs: production calls use Plivo/Sarvam TTS, while this browser demo uses browser speech synthesis.
         </p>
       </section>

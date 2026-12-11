@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { apiBase, setToken } from "@/lib/api";
+import LoginVoiceProof from "@/components/LoginVoiceProof";
 
 interface TokenResponse {
   token: string;
@@ -46,38 +47,53 @@ export default function LoginPage() {
 
   return (
     <main className="auth-shell">
-      <section className="auth-proof">
-        <Link href="/" className="brand-lockup">
-          <span className="brand-mark"><i /></span>
-          <span><strong>FleetVoice</strong><small>voice operations ai</small></span>
-        </Link>
-        <div className="auth-proof-copy">
-          <div className="section-index"><span>access</span><i /> operator cockpit <em>phone + whatsapp</em></div>
-          <h1>Run passenger feedback like infrastructure.</h1>
-          <p>Sign in to monitor live calls, hear passenger evidence, control campaigns and act on urgent fleet-quality signals.</p>
+      <aside className="auth-proof" aria-label="FleetVoice voice AI proof">
+        <div className="auth-proof-top">
+          <Link href="/" className="brand-lockup auth-brand" aria-label="FleetVoice home">
+            <span className="brand-mark"><i /></span>
+            <span><strong>FleetVoice</strong><small>voice operations ai</small></span>
+          </Link>
         </div>
-        <div className="auth-proof-grid">
-          <div><span>01</span><strong>voice evidence</strong><small>recordings + transcripts</small></div>
-          <div><span>02</span><strong>urgent escalation</strong><small>safety-first operations</small></div>
-          <div><span>03</span><strong>prepaid control</strong><small>₹3.20 connected minute</small></div>
+
+        <div className="auth-product-intro">
+          <div className="auth-kicker">FleetVoice voice AI</div>
+          <h1>Passenger feedback that sounds human on every call</h1>
+          <p>Hindi, Marathi, English and Hinglish conversations become structured fleet-quality evidence.</p>
+          <div className="auth-links">
+            <Link href="/">platform overview ↗</Link>
+            <Link href="/demo">live browser demo ↗</Link>
+          </div>
         </div>
-      </section>
+
+        <div className="auth-metrics" aria-label="FleetVoice pricing and compliance metrics">
+          <div><strong>₹3.20</strong><span>per connected minute</span></div>
+          <div><strong>₹0</strong><span>unanswered calls</span></div>
+          <div><strong>09–21</strong><span>IST calling window</span></div>
+        </div>
+
+        <LoginVoiceProof />
+
+        <div className="auth-compliance">
+          <span>responsible outreach</span>
+          <div><b>TRAI-aware</b><b>DPDP 2023</b><b>tenant isolated</b></div>
+        </div>
+      </aside>
 
       <section className="auth-panel-wrap">
         <div className="auth-card">
           <div className="auth-card-head">
             <div>
-              <div className="mono text-[10px] font-semibold uppercase tracking-[0.14em] text-blue-300">operator access</div>
-              <h2>{mode === "login" ? "Welcome back" : "Create your fleet"}</h2>
+              <h2>{mode === "login" ? "Login to your account" : "Create your operator account"}</h2>
+              <p>{mode === "login" ? "Welcome back! Monitor passenger evidence and fleet operations." : "Start with 50 free minutes and validate the complete voice-feedback loop."}</p>
             </div>
             <Link href="/" className="auth-home">home →</Link>
           </div>
 
-          <div className="auth-tabs">
+          <div className="auth-tabs" aria-label="Authentication mode">
             {(["login", "signup"] as const).map((m) => (
               <button key={m} type="button" onClick={() => { setMode(m); setError(""); }}
                 className={mode === m ? "active" : ""}>
-                {m === "login" ? "sign in" : "new operator"}
+                {m === "login" ? "login" : "sign up"}
               </button>
             ))}
           </div>
@@ -98,31 +114,35 @@ export default function LoginPage() {
               </>
             )}
             <div>
-              <label className="auth-label">email</label>
+              <label className="auth-label">work email</label>
               <input required type="email" value={form.email} placeholder="you@fleet.in"
                 onChange={(e) => setForm({ ...form, email: e.target.value })} className="auth-input" />
             </div>
             <div>
               <label className="auth-label">password</label>
-              <input required type="password" minLength={8} value={form.password} placeholder={mode === "signup" ? "minimum 8 characters" : ""}
+              <input required type="password" minLength={8} value={form.password} placeholder={mode === "signup" ? "minimum 8 characters" : "enter your password"}
                 onChange={(e) => setForm({ ...form, password: e.target.value })} className="auth-input" />
             </div>
 
-            {error && <div className="rounded-xl border border-red-400/25 bg-red-400/10 px-3 py-2 text-sm text-red-200">{error}</div>}
+            {error && <div className="auth-error">{error}</div>}
 
-            <button type="submit" disabled={busy} className="action-button min-h-12 w-full disabled:opacity-50">
-              {busy ? "please wait…" : mode === "login" ? "sign in to cockpit" : "create account · free 50 minutes"}
+            <button type="submit" disabled={busy} className="auth-submit disabled:opacity-50">
+              {busy ? "please wait…" : mode === "login" ? "login to cockpit" : "create account · free 50 minutes"}
             </button>
           </form>
 
+          <button type="button" className="auth-mode-switch" onClick={() => { setMode(mode === "login" ? "signup" : "login"); setError(""); }}>
+            {mode === "login" ? "Don't have an operator account? Sign up" : "Already have an account? Login"}
+          </button>
+
           {mode === "login" && process.env.NEXT_PUBLIC_SHOW_DEMO_CREDS === "true" && (
-            <div className="mt-5 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs text-slate-500">
-              <span className="font-medium text-slate-400">Demo account:</span> demo@humsafar.in / demo1234
+            <div className="auth-demo-creds">
+              <span>Demo account:</span> demo@humsafar.in / demo1234
             </div>
           )}
 
-          <p className="mt-6 text-center text-[11px] leading-relaxed text-slate-500">
-            TRAI-compliant service feedback calls only · passenger data protected under DPDP Act 2023
+          <p className="auth-legal">
+            By continuing, you agree to use FleetVoice only for legitimate service feedback with appropriate passenger consent. Passenger data is protected under DPDP Act 2023.
           </p>
         </div>
       </section>

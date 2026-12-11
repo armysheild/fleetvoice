@@ -87,15 +87,16 @@ export default function LandingPage() {
           <p className="hero-subtitle">
             FleetVoice calls passengers after real bus journeys, understands natural Indian-language feedback, extracts operational issues and escalates safety complaints before they become lost customers.
           </p>
+          <div className="signal-flow" aria-hidden="true">
+            <span className="active">passenger speech</span><i />
+            <span>ai response</span><i />
+            <span>structured tags</span><i />
+            <span>operator action</span>
+          </div>
           <div className="hero-actions">
             <Link href="/login" className="primary-action">start with 50 free minutes <span>→</span></Link>
             <Link href="/demo" className="secondary-action">hear the live demo</Link>
           </div>
-          <dl className="proof-metrics">
-            <div><dt>conversation</dt><dd>Hinglish-native</dd></div>
-            <div><dt>calling window</dt><dd>TRAI-aware</dd></div>
-            <div><dt>urgent detection</dt><dd>real-time</dd></div>
-          </dl>
         </div>
         <VoiceSampleHero />
       </section>

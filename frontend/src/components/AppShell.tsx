@@ -6,12 +6,12 @@ import { useEffect, useState } from "react";
 import { apiBase, getToken, setToken } from "@/lib/api";
 
 const NAV = [
-  { href: "/overview", label: "Overview", code: "01" },
-  { href: "/calls", label: "Call reviews", code: "02" },
-  { href: "/fleet", label: "Fleet & drivers", code: "03" },
-  { href: "/campaigns", label: "Campaigns", code: "04" },
-  { href: "/demo", label: "Live demo", code: "05" },
-  { href: "/settings", label: "Settings", code: "06" },
+  { href: "/overview", label: "Overview" },
+  { href: "/calls", label: "Call reviews" },
+  { href: "/fleet", label: "Fleet & drivers" },
+  { href: "/campaigns", label: "Campaigns" },
+  { href: "/demo", label: "Live demo" },
+  { href: "/settings", label: "Settings" },
 ];
 
 interface Me {
@@ -85,7 +85,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             {NAV.map((item) => (
               <Link key={item.href} href={item.href} className={pathname === item.href ? "active" : ""}>
                 <span>{item.label}</span>
-                <span className="mono mr-auto ml-3 text-[9px] text-slate-600">{item.code}</span>
               </Link>
             ))}
           </nav>

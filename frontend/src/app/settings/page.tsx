@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { apiGet, apiPatch, OperatorOut } from "@/lib/api";
 import BillingPanel from "@/components/BillingPanel";
+import LoadingState from "@/components/LoadingState";
 
 export default function SettingsPage() {
   const [op, setOp] = useState<OperatorOut | null>(null);
@@ -54,7 +55,7 @@ export default function SettingsPage() {
     }
   }
 
-  if (!op && !error) return <div className="mono text-xs uppercase tracking-[0.18em] text-slate-500">loading operator controls…</div>;
+  if (!op && !error) return <LoadingState label="Loading operator controls" />;
 
   return (
     <div className="space-y-7">
@@ -71,15 +72,15 @@ export default function SettingsPage() {
         )}
       </header>
 
-      {error && <div className="panel panel-inner text-sm text-red-300">{error}</div>}
-      {state === "saved" && <div className="panel border-emerald-400/25 bg-emerald-400/10 p-4 text-sm text-emerald-200">Settings saved.</div>}
+      {error && <div className="panel panel-inner text-sm text-red-700">{error}</div>}
+      {state === "saved" && <div className="panel border-emerald-400/25 bg-emerald-400/10 p-4 text-sm text-emerald-700">Settings saved.</div>}
 
       <BillingPanel />
 
       {op && (
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1.15fr_.85fr]">
           <section className="panel overflow-hidden">
-            <div className="border-b border-slate-800/80 px-5 py-4">
+            <div className="border-b border-slate-200/80 px-5 py-4">
               <h2 className="panel-title">Outreach routing</h2>
               <p className="panel-caption">Choose the cost and channel strategy for passenger feedback.</p>
             </div>
@@ -91,13 +92,13 @@ export default function SettingsPage() {
                 ] as const).map(([value, label, desc, meta]) => (
                   <button key={value} type="button" onClick={() => setForm({ ...form, routing_mode: value })}
                     className={`rounded-2xl border p-5 text-left transition-all ${
-                      form.routing_mode === value ? "border-blue-400/60 bg-blue-500/12 shadow-[0_0_0_3px_rgba(48,71,255,0.08)]" : "border-slate-800 bg-slate-950/50 hover:border-slate-600"
+                      form.routing_mode === value ? "border-blue-400/60 bg-blue-500/12 shadow-[0_0_0_3px_rgba(48,71,255,0.08)]" : "border-slate-200 bg-white/70 hover:border-slate-300"
                     }`}>
                     <div className="flex items-center justify-between gap-3">
-                      <div className="font-semibold tracking-tight text-white">{label}</div>
-                      <span className="mono text-[9px] uppercase tracking-[0.1em] text-blue-300">{meta}</span>
+                      <div className="font-semibold tracking-tight text-slate-950">{label}</div>
+                      <span className="mono text-[9px] uppercase tracking-[0.1em] text-blue-700">{meta}</span>
                     </div>
-                    <div className="mt-2 text-sm leading-relaxed text-slate-400">{desc}</div>
+                    <div className="mt-2 text-sm leading-relaxed text-slate-600">{desc}</div>
                   </button>
                 ))}
               </div>
@@ -126,7 +127,7 @@ export default function SettingsPage() {
           </section>
 
           <section className="panel overflow-hidden">
-            <div className="border-b border-slate-800/80 px-5 py-4">
+            <div className="border-b border-slate-200/80 px-5 py-4">
               <h2 className="panel-title">Urgent escalation alerts</h2>
               <p className="panel-caption">Signed webhook delivery for safety, luggage and one-star events.</p>
             </div>
@@ -144,7 +145,7 @@ export default function SettingsPage() {
                 <div>
                   <label className="form-label">webhook signing secret</label>
                   <div className="flex gap-2">
-                    <input readOnly type={showSecret ? "text" : "password"} value={op.escalation_webhook_secret} className="form-input font-mono text-xs text-slate-300" />
+                    <input readOnly type={showSecret ? "text" : "password"} value={op.escalation_webhook_secret} className="form-input font-mono text-xs text-slate-700" />
                     <button type="button" onClick={() => setShowSecret((v) => !v)} className="ghost-button shrink-0 px-3 py-2 text-[10px]">
                       {showSecret ? "hide" : "reveal"}
                     </button>
@@ -163,7 +164,7 @@ export default function SettingsPage() {
                   onChange={(e) => setForm({ ...form, escalation_phone: e.target.value })}
                   placeholder="+91…" className="form-input font-mono" />
               </div>
-              <div className="rounded-xl border border-blue-400/20 bg-blue-400/8 p-4 text-sm leading-relaxed text-blue-100">
+              <div className="rounded-xl border border-blue-400/20 bg-blue-400/8 p-4 text-sm leading-relaxed text-blue-800">
                 Escalations are evidence-first: recording, transcript, extracted tags and operational context are attached before your team acts.
               </div>
             </div>

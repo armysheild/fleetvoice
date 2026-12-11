@@ -3,15 +3,16 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import KpiCards from "@/components/KpiCards";
+import LoadingState from "@/components/LoadingState";
 import { apiGet, DailyTrendPoint, IssueTagCount, OverviewMetrics } from "@/lib/api";
 import TagBadge from "@/components/TagBadge";
 
 function TrendChart({ data }: { data: DailyTrendPoint[] }) {
-  if (data.length === 0) return <div className="py-16 text-center text-sm text-slate-500">No trend data yet — completed calls will appear here.</div>;
+  if (data.length === 0) return <div className="flex flex-col items-center justify-center py-16 text-center"><div className="empty-wave scale-75" aria-hidden="true"><span /><span /><span /><span /><span /></div><div className="text-sm font-semibold text-slate-700">No trend data yet</div><div className="mt-1 max-w-xs text-xs leading-relaxed text-slate-500">Completed passenger calls will build the daily sentiment and rating pattern here.</div></div>;
   const maxCount = Math.max(1, ...data.map((d) => d.positive + d.neutral + d.negative + d.urgent));
   return (
     <div>
-      <div className="flex h-56 items-end gap-2 border-b border-slate-800/80 pb-0.5">
+      <div className="flex h-56 items-end gap-2 border-b border-slate-200/80 pb-0.5">
         {data.map((d) => {
           const total = d.positive + d.neutral + d.negative + d.urgent;
           const h = Math.max(7, (total / maxCount) * 100);
@@ -55,8 +56,8 @@ export default function OverviewPage() {
       .catch((e) => setError(e.message));
   }, []);
 
-  if (error) return <div className="panel panel-inner text-red-300">Backend unreachable: {error}</div>;
-  if (!metrics) return <div className="mono text-xs uppercase tracking-[0.18em] text-slate-500">loading fleet telemetry…</div>;
+  if (error) return <div className="panel panel-inner text-red-700">Backend unreachable: {error}</div>;
+  if (!metrics) return <LoadingState label="Loading fleet telemetry" />;
 
   const maxTag = Math.max(1, ...tags.map((t) => t.count));
   const attention = tags[0];
@@ -78,51 +79,51 @@ export default function OverviewPage() {
         <Link href="/calls?sentiment=URGENT" className="panel block border-red-400/30 bg-red-500/10 p-4 transition-colors hover:bg-red-500/15">
           <div className="flex items-center justify-between gap-4">
             <div>
-              <div className="mono text-[10px] font-semibold uppercase tracking-[0.12em] text-red-300">urgent escalation active</div>
-              <div className="mt-1 text-sm text-red-100">{metrics.urgent_escalations} passenger issue(s) require supervisor review.</div>
+              <div className="mono text-[10px] font-semibold uppercase tracking-[0.12em] text-red-700">urgent escalation active</div>
+              <div className="mt-1 text-sm text-red-800">{metrics.urgent_escalations} passenger issue(s) require supervisor review.</div>
             </div>
-            <span className="mono text-xs text-red-200">open evidence →</span>
+            <span className="mono text-xs text-red-700">open evidence →</span>
           </div>
         </Link>
       )}
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1.25fr_.75fr]">
         <section className="panel">
-          <div className="panel-inner border-b border-slate-800/80">
+          <div className="panel-inner border-b border-slate-200/80">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h2 className="panel-title">Daily sentiment and rating trend</h2>
                 <p className="panel-caption">Stacked passenger outcomes by completed review date.</p>
               </div>
-              <span className="mono rounded-full border border-slate-700 px-2.5 py-1 text-[9px] uppercase tracking-[0.08em] text-slate-500">live analytics</span>
+              <span className="mono rounded-full border border-slate-300 px-2.5 py-1 text-[9px] uppercase tracking-[0.08em] text-slate-500">live analytics</span>
             </div>
           </div>
           <div className="panel-inner pt-5"><TrendChart data={trends} /></div>
         </section>
 
         <section className="panel">
-          <div className="panel-inner border-b border-slate-800/80">
+          <div className="panel-inner border-b border-slate-200/80">
             <h2 className="panel-title">Recurring complaint radar</h2>
             <p className="panel-caption">The strongest repeated maintenance and training signals.</p>
           </div>
           <div className="panel-inner space-y-5">
             {attention && (
               <div className="rounded-xl border border-orange-400/20 bg-orange-400/8 p-4">
-                <div className="mono text-[9px] uppercase tracking-[0.12em] text-orange-300">top signal</div>
+                <div className="mono text-[9px] uppercase tracking-[0.12em] text-orange-700">top signal</div>
                 <div className="mt-2 flex items-center justify-between gap-3">
                   <TagBadge tag={attention.tag} />
                   <span className="text-xl font-bold tracking-tight">{attention.count}</span>
                 </div>
               </div>
             )}
-            {tags.length === 0 && <div className="py-12 text-center text-sm text-slate-500">No complaints recorded.</div>}
+            {tags.length === 0 && <div className="rounded-xl border border-emerald-400/15 bg-emerald-400/6 py-8 text-center"><div className="text-sm font-semibold text-emerald-700">No complaints recorded</div><div className="mt-1 text-xs text-slate-500">New issue tags will appear after completed calls.</div></div>}
             {tags.map((t) => (
               <div key={t.tag}>
                 <div className="mb-2 flex items-center justify-between gap-3">
                   <TagBadge tag={t.tag} />
                   <span className="mono text-[10px] text-slate-500">{t.count} reports</span>
                 </div>
-                <div className="h-1.5 overflow-hidden rounded-full bg-slate-800">
+                <div className="h-1.5 overflow-hidden rounded-full bg-slate-100">
                   <div className="h-full rounded-full bg-gradient-to-r from-amber-400 to-red-500" style={{ width: `${(t.count / maxTag) * 100}%` }} />
                 </div>
               </div>

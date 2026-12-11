@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import AudioTranscriptPlayer from "@/components/AudioTranscriptPlayer";
+import EmptyState from "@/components/EmptyState";
+import LoadingState from "@/components/LoadingState";
 import { apiGet, CallReviewOut } from "@/lib/api";
 import TagBadge from "@/components/TagBadge";
 
@@ -9,7 +11,7 @@ const SENTIMENTS = ["", "POSITIVE", "NEUTRAL", "NEGATIVE", "URGENT"];
 const ISSUE_TAGS = ["", "AC_COOLING", "CLEANLINESS", "RASH_DRIVING", "STAFF_BEHAVIOR", "LATE_ARRIVAL", "LOST_LUGGAGE", "OVERCHARGING", "BOARDING_ISSUE"];
 
 function sentimentColor(s: string) {
-  return s === "POSITIVE" ? "text-emerald-300" : s === "NEUTRAL" ? "text-slate-300" : s === "NEGATIVE" ? "text-amber-300" : "text-red-300";
+  return s === "POSITIVE" ? "text-emerald-700" : s === "NEUTRAL" ? "text-slate-700" : s === "NEGATIVE" ? "text-amber-700" : "text-red-700";
 }
 
 export default function CallsPage() {
@@ -17,10 +19,12 @@ export default function CallsPage() {
   const [selected, setSelected] = useState<CallReviewOut | null>(null);
   const [filters, setFilters] = useState({ bus: "", route: "", sentiment: "", issue: "", search: "" });
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
   const requestRef = useRef(0);
 
   const load = useCallback(() => {
     const requestId = ++requestRef.current;
+    setLoading(true);
     const params = new URLSearchParams();
     if (filters.bus) params.set("bus_number", filters.bus);
     if (filters.route) params.set("route", filters.route);
@@ -29,7 +33,8 @@ export default function CallsPage() {
     if (filters.search) params.set("search", filters.search);
     apiGet<CallReviewOut[]>(`/api/v1/calls/reviews?${params}`)
       .then((data) => { if (requestId === requestRef.current) setReviews(data); })
-      .catch((e) => { if (requestId === requestRef.current) setError(e.message); });
+      .catch((e) => { if (requestId === requestRef.current) setError(e.message); })
+      .finally(() => { if (requestId === requestRef.current) setLoading(false); });
   }, [filters]);
 
   useEffect(() => {
@@ -53,7 +58,7 @@ export default function CallsPage() {
         </div>
         <div className="metric-card min-w-36">
           <div className="metric-label">visible urgent</div>
-          <div className={`metric-value ${urgentCount ? "text-red-300" : "text-emerald-300"}`}>{urgentCount}</div>
+          <div className={`metric-value ${urgentCount ? "text-red-700" : "text-emerald-700"}`}>{urgentCount}</div>
         </div>
       </header>
 
@@ -89,68 +94,79 @@ export default function CallsPage() {
         </div>
       </section>
 
-      {error && <div className="panel panel-inner text-sm text-red-300">{error}</div>}
+      {error && <div className="panel panel-inner text-sm text-red-700">{error}</div>}
 
       <section className="panel overflow-hidden">
-        <div className="flex items-center justify-between border-b border-slate-800/80 px-5 py-4">
+        <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4">
           <div>
             <h2 className="panel-title">Review queue</h2>
             <p className="panel-caption">{reviews.length} conversation(s) match the current filters.</p>
           </div>
           <span className="mono text-[10px] uppercase tracking-[0.1em] text-slate-500">click row for evidence</span>
         </div>
-        <div className="overflow-x-auto">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Passenger</th>
-                <th>Bus</th>
-                <th>Route</th>
-                <th>Rating</th>
-                <th>Sentiment</th>
-                <th>Issues</th>
-                <th>Date</th>
-              </tr>
-            </thead>
-            <tbody>
-              {reviews.map((r) => (
-                <tr key={r.id} onClick={() => setSelected(r)} className="cursor-pointer">
-                  <td>
-                    <div className="font-semibold text-white">{r.passenger_name}</div>
-                    {r.urgent_escalation && <span className="status-pill mt-1 border border-red-400/30 bg-red-500/15 text-red-200">urgent</span>}
-                  </td>
-                  <td><span className="mono text-xs text-slate-300">{r.bus_number}</span></td>
-                  <td className="text-slate-400">{r.route_name}</td>
-                  <td>
-                    <span className="tracking-[-0.08em] text-amber-300">{"★".repeat(r.rating)}</span><span className="tracking-[-0.08em] text-slate-700">{"★".repeat(5 - r.rating)}</span>
-                  </td>
-                  <td><span className={`mono text-[10px] font-semibold uppercase tracking-[0.08em] ${sentimentColor(r.sentiment)}`}>{r.sentiment}</span></td>
-                  <td><div className="flex max-w-52 flex-wrap gap-1">{r.issue_tags.filter((t) => t !== "NONE").slice(0, 2).map((t) => <TagBadge key={t} tag={t} />) || <span className="text-xs text-slate-600">none</span>}</div></td>
-                  <td><span className="mono text-[10px] text-slate-500">{new Date(r.created_at).toLocaleDateString("en-IN")}</span></td>
+        {loading ? (
+          <div className="p-5"><LoadingState label="Loading passenger evidence" /></div>
+        ) : reviews.length === 0 ? (
+          <div className="p-5">
+            <EmptyState
+              title="No conversations match"
+              body="Adjust the filters or complete more passenger feedback calls. Every completed conversation will appear here with recording, transcript and extracted evidence."
+            />
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Passenger</th>
+                  <th>Bus</th>
+                  <th>Route</th>
+                  <th>Rating</th>
+                  <th>Sentiment</th>
+                  <th>Issues</th>
+                  <th>Date</th>
                 </tr>
-              ))}
-              {reviews.length === 0 && (
-                <tr><td colSpan={7} className="py-12 text-center text-slate-500">No reviews match the filters.</td></tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {reviews.map((r) => {
+                  const visibleTags = r.issue_tags.filter((t) => t !== "NONE").slice(0, 2);
+                  return (
+                    <tr key={r.id} onClick={() => setSelected(r)} className="cursor-pointer">
+                      <td>
+                        <div className="font-semibold text-slate-950">{r.passenger_name}</div>
+                        {r.urgent_escalation && <span className="status-pill mt-1 border border-red-400/30 bg-red-500/15 text-red-700">urgent</span>}
+                      </td>
+                      <td><span className="mono whitespace-nowrap text-xs text-slate-700">{r.bus_number}</span></td>
+                      <td className="text-slate-600">{r.route_name}</td>
+                      <td>
+                        <span className="whitespace-nowrap tracking-[-0.08em] text-amber-700">{"★".repeat(r.rating)}</span><span className="whitespace-nowrap tracking-[-0.08em] text-slate-700">{"★".repeat(5 - r.rating)}</span>
+                      </td>
+                      <td><span className={`mono whitespace-nowrap text-[10px] font-semibold uppercase tracking-[0.08em] ${sentimentColor(r.sentiment)}`}>{r.sentiment}</span></td>
+                      <td><div className="flex max-w-52 flex-wrap gap-1">{visibleTags.length > 0 ? visibleTags.map((t) => <TagBadge key={t} tag={t} />) : <span className="text-xs text-slate-600">none</span>}</div></td>
+                      <td><span className="mono whitespace-nowrap text-[10px] text-slate-500">{new Date(r.created_at).toLocaleDateString("en-IN")}</span></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       {selected && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-sm" onClick={() => setSelected(null)}>
-          <div className="h-full w-full max-w-2xl overflow-y-auto border-l border-slate-700 bg-[#070b18] shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <div className="sticky top-0 z-10 border-b border-slate-800 bg-[#070b18]/95 p-6 backdrop-blur-xl">
+          <div className="h-full w-full max-w-2xl overflow-y-auto border-l border-slate-300 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="sticky top-0 z-10 border-b border-slate-200 bg-white/95 p-6 backdrop-blur-xl">
               <div className="flex items-start justify-between gap-4">
                 <div>
                   <div className="page-eyebrow">call evidence</div>
                   <h2 className="mt-1 text-2xl font-bold tracking-tight">{selected.passenger_name}</h2>
-                  <div className="mt-2 text-sm text-slate-400">{selected.route_name} · <span className="mono text-xs">{selected.bus_number}</span> · driver {selected.driver_name}</div>
+                  <div className="mt-2 text-sm text-slate-600">{selected.route_name} · <span className="mono text-xs">{selected.bus_number}</span> · driver {selected.driver_name}</div>
                   <div className="mt-3 flex flex-wrap items-center gap-2">
-                    <span className="tracking-[-0.08em] text-amber-300">{"★".repeat(selected.rating)}<span className="text-slate-700">{"★".repeat(5 - selected.rating)}</span></span>
+                    <span className="tracking-[-0.08em] text-amber-700">{"★".repeat(selected.rating)}<span className="text-slate-700">{"★".repeat(5 - selected.rating)}</span></span>
                     <span className={`mono text-[10px] font-semibold uppercase tracking-[0.08em] ${sentimentColor(selected.sentiment)}`}>{selected.sentiment}</span>
-                    <span className="mono rounded-full border border-slate-700 px-2 py-1 text-[9px] uppercase text-slate-400">{selected.detected_language}</span>
-                    {selected.urgent_escalation && <span className="status-pill border border-red-400/30 bg-red-500/15 text-red-200">urgent escalation</span>}
+                    <span className="mono rounded-full border border-slate-300 px-2 py-1 text-[9px] uppercase text-slate-600">{selected.detected_language}</span>
+                    {selected.urgent_escalation && <span className="status-pill border border-red-400/30 bg-red-500/15 text-red-700">urgent escalation</span>}
                   </div>
                 </div>
                 <button onClick={() => setSelected(null)} className="ghost-button">close</button>
