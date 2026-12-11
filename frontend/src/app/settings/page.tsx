@@ -9,6 +9,8 @@ export default function SettingsPage() {
   const [form, setForm] = useState({ routing_mode: "", max_cps: 3, max_concurrency: 50, caller_ids: "", escalation_webhook_url: "", escalation_phone: "" });
   const [state, setState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [error, setError] = useState("");
+  const [showSecret, setShowSecret] = useState(false);
+  const [copiedSecret, setCopiedSecret] = useState(false);
 
   useEffect(() => {
     apiGet<OperatorOut>("/api/v1/operators/me").then((o) => {
@@ -23,6 +25,13 @@ export default function SettingsPage() {
       });
     }).catch((e) => setError(e.message));
   }, []);
+
+  async function copySecret() {
+    if (!op?.escalation_webhook_secret) return;
+    await navigator.clipboard.writeText(op.escalation_webhook_secret);
+    setCopiedSecret(true);
+    setTimeout(() => setCopiedSecret(false), 1600);
+  }
 
   async function save() {
     setState("saving");
@@ -134,7 +143,15 @@ export default function SettingsPage() {
               {op.escalation_webhook_secret && (
                 <div>
                   <label className="form-label">webhook signing secret</label>
-                  <input readOnly value={op.escalation_webhook_secret} className="form-input font-mono text-xs text-slate-300" />
+                  <div className="flex gap-2">
+                    <input readOnly type={showSecret ? "text" : "password"} value={op.escalation_webhook_secret} className="form-input font-mono text-xs text-slate-300" />
+                    <button type="button" onClick={() => setShowSecret((v) => !v)} className="ghost-button shrink-0 px-3 py-2 text-[10px]">
+                      {showSecret ? "hide" : "reveal"}
+                    </button>
+                    <button type="button" onClick={copySecret} className="ghost-button shrink-0 px-3 py-2 text-[10px]">
+                      {copiedSecret ? "copied" : "copy"}
+                    </button>
+                  </div>
                   <div className="mt-2 text-xs leading-relaxed text-slate-500">
                     Verify X-FleetVoice-Signature as HMAC-SHA256(hex) of {"`timestamp.body`"} using this secret.
                   </div>
