@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import AudioTranscriptPlayer from "@/components/AudioTranscriptPlayer";
 import { apiGet, CallReviewOut } from "@/lib/api";
 import TagBadge from "@/components/TagBadge";
@@ -17,8 +17,10 @@ export default function CallsPage() {
   const [selected, setSelected] = useState<CallReviewOut | null>(null);
   const [filters, setFilters] = useState({ bus: "", route: "", sentiment: "", issue: "", search: "" });
   const [error, setError] = useState<string | null>(null);
+  const requestRef = useRef(0);
 
   const load = useCallback(() => {
+    const requestId = ++requestRef.current;
     const params = new URLSearchParams();
     if (filters.bus) params.set("bus_number", filters.bus);
     if (filters.route) params.set("route", filters.route);
@@ -26,8 +28,8 @@ export default function CallsPage() {
     if (filters.issue) params.set("issue_tag", filters.issue);
     if (filters.search) params.set("search", filters.search);
     apiGet<CallReviewOut[]>(`/api/v1/calls/reviews?${params}`)
-      .then(setReviews)
-      .catch((e) => setError(e.message));
+      .then((data) => { if (requestId === requestRef.current) setReviews(data); })
+      .catch((e) => { if (requestId === requestRef.current) setError(e.message); });
   }, [filters]);
 
   useEffect(() => {
