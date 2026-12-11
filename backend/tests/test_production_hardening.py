@@ -377,9 +377,59 @@ async def test_reviews_issue_tag_filter_returns_only_matching_review():
     async with client() as c:
         match = await c.get("/api/v1/calls/reviews?issue_tag=AC_COOLING", headers=auth(data["token"]))
         assert match.status_code == 200, match.text
-        assert len(match.json()) == 1
-        assert match.json()[0]["issue_tags"] == ["AC_COOLING", "CLEANLINESS"]
+        assert len(match.json()["items"]) == 1
+        assert match.json()["items"][0]["issue_tags"] == ["AC_COOLING", "CLEANLINESS"]
 
         miss = await c.get("/api/v1/calls/reviews?issue_tag=RASH_DRIVING", headers=auth(data["token"]))
         assert miss.status_code == 200, miss.text
-        assert miss.json() == []
+        assert miss.json()["items"] == []
+
+
+async def test_reviews_pagination_and_ist_date_filter():
+    async with client() as c:
+        data = await signup(c, "review-pagination@fleet.in")
+        operator_id = data["user"]["operator_id"]
+
+    async with SessionLocal() as db:
+        bus = Bus(operator_id=operator_id, bus_number="MH-01-PAGE-1")
+        db.add(bus)
+        await db.flush()
+        now = datetime.now(timezone.utc)
+        trip = Trip(operator_id=operator_id, bus_id=bus.id, route_name="A to B", driver_name="Driver",
+                    scheduled_arrival=now, actual_arrival=now)
+        db.add(trip)
+        await db.flush()
+        times = [
+            datetime(2026, 12, 10, 20, 0, tzinfo=timezone.utc),  # 11 Dec 01:30 IST
+            datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc),  # 11 Dec 15:30 IST
+            datetime(2026, 12, 11, 19, 0, tzinfo=timezone.utc),  # 12 Dec 00:30 IST
+        ]
+        for index, created_at in enumerate(times):
+            job = CallJob(operator_id=operator_id, trip_id=trip.id, passenger_name=f"Passenger {index}",
+                          passenger_phone=f"+9198123456{index}0", scheduled_at=now, status=CallStatus.COMPLETED)
+            db.add(job)
+            await db.flush()
+            db.add(CallReview(call_job_id=job.id, operator_id=operator_id, bus_id=bus.id,
+                              rating=4, sentiment="POSITIVE", issue_tags=[], created_at=created_at,
+                              urgent_escalation=False, detected_language="hi-IN", transcript=[], ai_summary="ok"))
+        await db.commit()
+
+    async with client() as c:
+        first = await c.get("/api/v1/calls/reviews?limit=2&offset=0", headers=auth(data["token"]))
+        assert first.status_code == 200, first.text
+        assert first.json()["total"] == 3
+        assert len(first.json()["items"]) == 2
+
+        last = await c.get("/api/v1/calls/reviews?limit=2&offset=2", headers=auth(data["token"]))
+        assert last.status_code == 200, last.text
+        assert last.json()["total"] == 3
+        assert len(last.json()["items"]) == 1
+
+        ist_day = await c.get("/api/v1/calls/reviews?date_from=2026-12-11&date_to=2026-12-11", headers=auth(data["token"]))
+        assert ist_day.status_code == 200, ist_day.text
+        assert ist_day.json()["total"] == 2
+        assert len(ist_day.json()["items"]) == 2
+
+        next_day = await c.get("/api/v1/calls/reviews?date_from=2026-12-12&date_to=2026-12-12", headers=auth(data["token"]))
+        assert next_day.status_code == 200, next_day.text
+        assert next_day.json()["total"] == 1

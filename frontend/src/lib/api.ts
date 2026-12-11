@@ -145,6 +145,13 @@ export interface CallReviewOut {
   driver_name: string | null;
 }
 
+export interface CallReviewPage {
+  items: CallReviewOut[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export interface BusLeaderboardRow {
   bus_id: string;
   bus_number: string;

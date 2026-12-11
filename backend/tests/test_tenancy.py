@@ -104,12 +104,12 @@ async def test_cross_tenant_isolation():
 
         # A sees it
         reviews_a = (await c.get("/api/v1/calls/reviews", headers=auth(token_a))).json()
-        assert len(reviews_a) == 1
-        assert reviews_a[0]["passenger_name"] == "Secret Passenger"
+        assert len(reviews_a["items"]) == 1
+        assert reviews_a["items"][0]["passenger_name"] == "Secret Passenger"
 
         # B sees nothing
         reviews_b = (await c.get("/api/v1/calls/reviews", headers=auth(token_b))).json()
-        assert reviews_b == []
+        assert reviews_b["items"] == []
         jobs_b = (await c.get("/api/v1/calls", headers=auth(token_b))).json()
         assert jobs_b == []
         lb_b = (await c.get("/api/v1/analytics/fleet-leaderboard", headers=auth(token_b))).json()

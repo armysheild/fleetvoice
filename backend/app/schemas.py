@@ -92,6 +92,13 @@ class CallReviewOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class CallReviewPage(BaseModel):
+    items: list[CallReviewOut]
+    total: int
+    limit: int
+    offset: int
+
+
 # ---------- Operators ----------
 
 class OperatorOut(BaseModel):

@@ -1,6 +1,7 @@
 import logging
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import cast, func, select, String
@@ -10,12 +11,35 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth import get_current_user
 from ..database import get_db
 from ..models import Bus, CallJob, CallReview, CallStatus, Operator, TriggerReason, Trip, User, UserRole
-from ..schemas import CallJobOut, CallReviewOut, QueueStatusCounts, TestCallRequest
+from ..schemas import CallJobOut, CallReviewOut, CallReviewPage, QueueStatusCounts, TestCallRequest
 from ..redis_client import fixed_window_allow
 from ..storage import presigned_url
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/calls", tags=["calls"])
+IST = ZoneInfo("Asia/Kolkata")
+
+
+def ist_day_start_utc(day: date) -> datetime:
+    return datetime.combine(day, time.min, tzinfo=IST).astimezone(timezone.utc)
+
+
+def apply_review_filters(q, bus_number, route, sentiment, issue_tag, search, date_from, date_to, dialect_name):
+    if bus_number:
+        q = q.where(Bus.bus_number.ilike(f"%{bus_number}%"))
+    if route:
+        q = q.where(Trip.route_name.ilike(f"%{route}%"))
+    if sentiment:
+        q = q.where(CallReview.sentiment == sentiment)
+    if search:
+        q = q.where(CallJob.passenger_name.ilike(f"%{search}%"))
+    if issue_tag:
+        q = q.where(issue_tag_filter(issue_tag, dialect_name))
+    if date_from:
+        q = q.where(CallReview.created_at >= ist_day_start_utc(date_from))
+    if date_to:
+        q = q.where(CallReview.created_at < ist_day_start_utc(date_to + timedelta(days=1)))
+    return q
 
 
 def issue_tag_filter(issue_tag: str, dialect_name: str):
@@ -64,37 +88,37 @@ async def queue_status(user: User = Depends(get_current_user), db: AsyncSession 
     return QueueStatusCounts(counts=counts)
 
 
-@router.get("/reviews", response_model=list[CallReviewOut])
+@router.get("/reviews", response_model=CallReviewPage)
 async def list_reviews(
     bus_number: Optional[str] = None,
     route: Optional[str] = None,
     sentiment: Optional[str] = None,
     issue_tag: Optional[str] = None,
     search: Optional[str] = None,
-    limit: int = Query(100, le=500),
-    offset: int = 0,
+    date_from: Optional[date] = None,
+    date_to: Optional[date] = None,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    dialect_name = db.bind.dialect.name
     q = (select(CallReview, CallJob, Trip, Bus)
          .join(CallJob, CallReview.call_job_id == CallJob.id)
          .join(Trip, CallJob.trip_id == Trip.id)
          .join(Bus, CallReview.bus_id == Bus.id)
-         .where(CallReview.operator_id == user.operator_id)
-         .order_by(CallReview.created_at.desc()))
-    if bus_number:
-        q = q.where(Bus.bus_number.ilike(f"%{bus_number}%"))
-    if route:
-        q = q.where(Trip.route_name.ilike(f"%{route}%"))
-    if sentiment:
-        q = q.where(CallReview.sentiment == sentiment)
-    if search:
-        q = q.where(CallJob.passenger_name.ilike(f"%{search}%"))
-    if issue_tag:
-        q = q.where(issue_tag_filter(issue_tag, db.bind.dialect.name))
-    q = q.limit(limit).offset(offset)
+         .where(CallReview.operator_id == user.operator_id))
+    count_q = (select(func.count())
+               .select_from(CallReview)
+               .join(CallJob, CallReview.call_job_id == CallJob.id)
+               .join(Trip, CallJob.trip_id == Trip.id)
+               .join(Bus, CallReview.bus_id == Bus.id)
+               .where(CallReview.operator_id == user.operator_id))
+    q = apply_review_filters(q, bus_number, route, sentiment, issue_tag, search, date_from, date_to, dialect_name)
+    count_q = apply_review_filters(count_q, bus_number, route, sentiment, issue_tag, search, date_from, date_to, dialect_name)
+    total = (await db.execute(count_q)).scalar_one()
+    rows = (await db.execute(q.order_by(CallReview.created_at.desc()).limit(limit).offset(offset))).all()
 
-    rows = (await db.execute(q)).all()
     out = []
     for review, job, trip, bus in rows:
         out.append(CallReviewOut(
@@ -107,7 +131,7 @@ async def list_reviews(
             passenger_name=job.passenger_name, route_name=trip.route_name,
             bus_number=bus.bus_number, driver_name=trip.driver_name,
         ))
-    return out
+    return CallReviewPage(items=out, total=total, limit=limit, offset=offset)
 
 
 @router.get("/{call_id}/audio-url")

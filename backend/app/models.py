@@ -225,6 +225,10 @@ class CallReview(Base):
     call_job: Mapped[CallJob] = relationship(back_populates="review")
     bus: Mapped[Bus] = relationship()
 
+    __table_args__ = (
+        sa.Index("ix_call_reviews_operator_created_at", "operator_id", "created_at"),
+    )
+
 
 class BillingPayment(Base):
     """Local idempotent record of a Razorpay order/payment lifecycle."""
