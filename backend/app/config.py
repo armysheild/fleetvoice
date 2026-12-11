@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     sarvam_tts_ws_url: str = "wss://api.sarvam.ai/text-to-speech/ws?model=bulbul:v4-flash"
     sarvam_chat_api_url: str = "https://api.sarvam.ai/v2/chat/completions"
     sarvam_conversation_model: str = "sarvam-105b-conversations"
-    sarvam_extraction_model: str = "sarvam-105b"
+    sarvam_extraction_model: str = "sarvam-105b-conversations"
 
 
     razorpay_key_id: str = ""

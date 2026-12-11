@@ -434,7 +434,7 @@ async def test_sarvam_structured_completion_payload_and_parse():
     schema = {"name": "test_result", "schema": {"type": "object"}}
     result = await complete_sarvam_json("prompt", schema, client_factory=factory)
     assert result == {"ok": True}
-    assert seen_payloads[0]["model"] == "sarvam-105b"
+    assert seen_payloads[0]["model"] == "sarvam-105b-conversations"
     assert seen_payloads[0]["response_format"]["type"] == "json_schema"
     assert seen_payloads[0]["response_format"]["json_schema"]["strict"] is True
 

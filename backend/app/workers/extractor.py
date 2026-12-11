@@ -19,7 +19,8 @@ from sqlalchemy.exc import IntegrityError
 from ..auth import JWT_SECRET
 from ..config import settings
 from ..database import SessionLocal
-from ..models import Bus, CallJob, CallReview, Operator, Sentiment, Trip
+from ..models import (ISSUE_TAGS, Bus, CallJob, CallReview, Operator, Sentiment,
+                      Trip)
 from ..redis_client import (acquire_extraction_permit, clear_extraction_state,
                             get_redis, load_transcript, release_extraction_permit,
                             schedule_extraction_backoff)
@@ -77,12 +78,28 @@ def normalize_detected_language(value: str) -> str:
     return "hi-IN"
 
 
+def extraction_response_schema() -> dict:
+    # Sarvam strict output is more reliable with this flat schema than model_json_schema().
+    return {
+        "type": "object",
+        "properties": {
+            "rating": {"type": "integer", "minimum": 1, "maximum": 5},
+            "sentiment": {"type": "string", "enum": [s.value for s in Sentiment]},
+            "issue_tags": {"type": "array", "items": {"type": "string", "enum": ISSUE_TAGS}},
+            "urgent_escalation": {"type": "boolean"},
+            "detected_language": {"type": "string"},
+            "ai_summary": {"type": "string"},
+        },
+        "required": ["rating", "sentiment", "issue_tags", "urgent_escalation", "detected_language", "ai_summary"],
+        "additionalProperties": False,
+    }
+
+
 async def extract_with_sarvam(transcript: list[dict], client_factory=None) -> ExtractedReview:
     """Run structured extraction. Injectable HTTP client factory for tests."""
     from ..voice.sarvam_llm import complete_sarvam_json
 
-    schema = ExtractedReview.model_json_schema()
-    schema["additionalProperties"] = False
+    schema = extraction_response_schema()
     data = await complete_sarvam_json(
         EXTRACTION_PROMPT.format(transcript=_format_transcript(transcript)),
         {"name": "extracted_review", "schema": schema},
