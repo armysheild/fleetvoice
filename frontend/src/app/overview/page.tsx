@@ -1,38 +1,39 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import KpiCards from "@/components/KpiCards";
 import { apiGet, DailyTrendPoint, IssueTagCount, OverviewMetrics } from "@/lib/api";
 import TagBadge from "@/components/TagBadge";
 
 function TrendChart({ data }: { data: DailyTrendPoint[] }) {
-  if (data.length === 0) return <div className="text-slate-500 text-sm">No trend data yet.</div>;
+  if (data.length === 0) return <div className="py-16 text-center text-sm text-slate-500">No trend data yet — completed calls will appear here.</div>;
   const maxCount = Math.max(1, ...data.map((d) => d.positive + d.neutral + d.negative + d.urgent));
   return (
     <div>
-      <div className="flex items-end gap-2 h-44">
+      <div className="flex h-56 items-end gap-2 border-b border-slate-800/80 pb-0.5">
         {data.map((d) => {
           const total = d.positive + d.neutral + d.negative + d.urgent;
-          const h = (total / maxCount) * 100;
+          const h = Math.max(7, (total / maxCount) * 100);
           return (
-            <div key={d.date} className="flex flex-1 flex-col items-center justify-end h-full" title={`${d.date}: avg rating ${d.avg_rating}`}>
-              <div className="text-[10px] text-slate-400 mb-1">{d.avg_rating.toFixed(1)}★</div>
-              <div className="w-full max-w-10 flex flex-col-reverse rounded-t overflow-hidden" style={{ height: `${h}%` }}>
-                <div className="bg-emerald-500/80" style={{ height: `${total ? (d.positive / total) * 100 : 0}%` }} />
+            <div key={d.date} className="group flex h-full flex-1 flex-col items-center justify-end" title={`${d.date}: avg rating ${d.avg_rating}`}>
+              <div className="mono mb-2 text-[9px] text-slate-500 opacity-0 transition-opacity group-hover:opacity-100">{d.avg_rating.toFixed(1)}★</div>
+              <div className="flex w-full max-w-10 flex-col-reverse overflow-hidden rounded-t-md shadow-[0_0_24px_rgba(48,71,255,0.08)]" style={{ height: `${h}%` }}>
+                <div className="bg-emerald-400/90" style={{ height: `${total ? (d.positive / total) * 100 : 0}%` }} />
                 <div className="bg-slate-500/80" style={{ height: `${total ? (d.neutral / total) * 100 : 0}%` }} />
-                <div className="bg-orange-500/80" style={{ height: `${total ? (d.negative / total) * 100 : 0}%` }} />
-                <div className="bg-red-600/90" style={{ height: `${total ? (d.urgent / total) * 100 : 0}%` }} />
+                <div className="bg-amber-400/90" style={{ height: `${total ? (d.negative / total) * 100 : 0}%` }} />
+                <div className="bg-red-500" style={{ height: `${total ? (d.urgent / total) * 100 : 0}%` }} />
               </div>
-              <div className="mt-1 text-[9px] text-slate-500 rotate-0">{d.date.slice(5)}</div>
+              <div className="mono mt-2 text-[9px] text-slate-500">{d.date.slice(5)}</div>
             </div>
           );
         })}
       </div>
-      <div className="mt-3 flex gap-4 text-xs text-slate-400">
-        <span><span className="inline-block w-2 h-2 rounded-full bg-emerald-500 mr-1" />Positive</span>
-        <span><span className="inline-block w-2 h-2 rounded-full bg-slate-500 mr-1" />Neutral</span>
-        <span><span className="inline-block w-2 h-2 rounded-full bg-orange-500 mr-1" />Negative</span>
-        <span><span className="inline-block w-2 h-2 rounded-full bg-red-600 mr-1" />Urgent</span>
+      <div className="mono mt-4 flex flex-wrap gap-4 text-[10px] uppercase tracking-[0.08em] text-slate-500">
+        <span><span className="mr-1 inline-block h-2 w-2 rounded-full bg-emerald-400" />positive</span>
+        <span><span className="mr-1 inline-block h-2 w-2 rounded-full bg-slate-500" />neutral</span>
+        <span><span className="mr-1 inline-block h-2 w-2 rounded-full bg-amber-400" />negative</span>
+        <span><span className="mr-1 inline-block h-2 w-2 rounded-full bg-red-500" />urgent</span>
       </div>
     </div>
   );
@@ -54,37 +55,80 @@ export default function OverviewPage() {
       .catch((e) => setError(e.message));
   }, []);
 
-  if (error) return <div className="text-red-400">Backend unreachable: {error}</div>;
-  if (!metrics) return <div className="text-slate-400">Loading…</div>;
+  if (error) return <div className="panel panel-inner text-red-300">Backend unreachable: {error}</div>;
+  if (!metrics) return <div className="mono text-xs uppercase tracking-[0.18em] text-slate-500">loading fleet telemetry…</div>;
 
   const maxTag = Math.max(1, ...tags.map((t) => t.count));
+  const attention = tags[0];
 
   return (
-    <div className="space-y-8">
-      <h1 className="text-2xl font-bold">Executive Fleet Overview</h1>
-      <KpiCards m={metrics} />
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-          <h2 className="mb-4 font-semibold">Daily Sentiment & Rating Trend</h2>
-          <TrendChart data={trends} />
+    <div className="space-y-7">
+      <header className="page-header">
+        <div>
+          <div className="page-eyebrow">01 / executive telemetry</div>
+          <h1 className="page-title">Fleet command overview</h1>
+          <p className="page-subtitle">Live passenger evidence, complaint patterns, prepaid usage and safety escalations across every completed feedback call.</p>
         </div>
-        <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-          <h2 className="mb-4 font-semibold">Top Recurring Complaints</h2>
-          {tags.length === 0 && <div className="text-sm text-slate-500">No complaints recorded.</div>}
-          <div className="space-y-3">
+        <Link href="/campaigns" className="action-button">launch campaign →</Link>
+      </header>
+
+      <KpiCards m={metrics} />
+
+      {metrics.urgent_escalations > 0 && (
+        <Link href="/calls?sentiment=URGENT" className="panel block border-red-400/30 bg-red-500/10 p-4 transition-colors hover:bg-red-500/15">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <div className="mono text-[10px] font-semibold uppercase tracking-[0.12em] text-red-300">urgent escalation active</div>
+              <div className="mt-1 text-sm text-red-100">{metrics.urgent_escalations} passenger issue(s) require supervisor review.</div>
+            </div>
+            <span className="mono text-xs text-red-200">open evidence →</span>
+          </div>
+        </Link>
+      )}
+
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1.25fr_.75fr]">
+        <section className="panel">
+          <div className="panel-inner border-b border-slate-800/80">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 className="panel-title">Daily sentiment and rating trend</h2>
+                <p className="panel-caption">Stacked passenger outcomes by completed review date.</p>
+              </div>
+              <span className="mono rounded-full border border-slate-700 px-2.5 py-1 text-[9px] uppercase tracking-[0.08em] text-slate-500">live analytics</span>
+            </div>
+          </div>
+          <div className="panel-inner pt-5"><TrendChart data={trends} /></div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-inner border-b border-slate-800/80">
+            <h2 className="panel-title">Recurring complaint radar</h2>
+            <p className="panel-caption">The strongest repeated maintenance and training signals.</p>
+          </div>
+          <div className="panel-inner space-y-5">
+            {attention && (
+              <div className="rounded-xl border border-orange-400/20 bg-orange-400/8 p-4">
+                <div className="mono text-[9px] uppercase tracking-[0.12em] text-orange-300">top signal</div>
+                <div className="mt-2 flex items-center justify-between gap-3">
+                  <TagBadge tag={attention.tag} />
+                  <span className="text-xl font-bold tracking-tight">{attention.count}</span>
+                </div>
+              </div>
+            )}
+            {tags.length === 0 && <div className="py-12 text-center text-sm text-slate-500">No complaints recorded.</div>}
             {tags.map((t) => (
               <div key={t.tag}>
-                <div className="mb-1 flex items-center justify-between">
+                <div className="mb-2 flex items-center justify-between gap-3">
                   <TagBadge tag={t.tag} />
-                  <span className="text-xs text-slate-400">{t.count} reports</span>
+                  <span className="mono text-[10px] text-slate-500">{t.count} reports</span>
                 </div>
-                <div className="h-2 rounded-full bg-slate-800">
-                  <div className="h-2 rounded-full bg-orange-500/80" style={{ width: `${(t.count / maxTag) * 100}%` }} />
+                <div className="h-1.5 overflow-hidden rounded-full bg-slate-800">
+                  <div className="h-full rounded-full bg-gradient-to-r from-amber-400 to-red-500" style={{ width: `${(t.count / maxTag) * 100}%` }} />
                 </div>
               </div>
             ))}
           </div>
-        </div>
+        </section>
       </div>
     </div>
   );

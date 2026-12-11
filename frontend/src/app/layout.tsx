@@ -1,6 +1,11 @@
 import type { Metadata } from "next";
+import { Inter, IBM_Plex_Mono, Noto_Sans_Devanagari } from "next/font/google";
 import AppShell from "@/components/AppShell";
 import "./globals.css";
+
+const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
+const plexMono = IBM_Plex_Mono({ subsets: ["latin"], weight: ["400", "500", "600"], variable: "--font-plex-mono" });
+const devanagari = Noto_Sans_Devanagari({ subsets: ["devanagari"], variable: "--font-devanagari" });
 
 export const metadata: Metadata = {
   title: "FleetVoice AI — Fleet Feedback Operations",
@@ -10,7 +15,7 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <body>
+      <body className={`${inter.variable} ${plexMono.variable} ${devanagari.variable}`}>
         <AppShell>{children}</AppShell>
       </body>
     </html>

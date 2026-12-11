@@ -5,60 +5,62 @@ import TagBadge from "@/components/TagBadge";
 
 export default function BusLeaderboardTable({ rows }: { rows: BusLeaderboardRow[] }) {
   return (
-    <div className="overflow-hidden rounded-xl border border-slate-800">
-      <table className="w-full text-sm">
-        <thead className="bg-slate-900 text-left text-xs uppercase text-slate-400">
-          <tr>
-            <th className="px-4 py-3">#</th>
-            <th className="px-4 py-3">Bus</th>
-            <th className="px-4 py-3">Type</th>
-            <th className="px-4 py-3">Driver</th>
-            <th className="px-4 py-3">Avg Rating</th>
-            <th className="px-4 py-3">Reviews</th>
-            <th className="px-4 py-3">Negative</th>
-            <th className="px-4 py-3">Recurring Issues</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-slate-800">
-          {rows.map((r, i) => {
-            const worst = i === 0;
-            return (
-              <tr key={r.bus_id} className="bg-slate-900/40">
-                <td className="px-4 py-3 text-slate-500">{i + 1}</td>
-                <td className="px-4 py-3 font-mono font-medium">
-                  {r.bus_number}
-                  {worst && rows.length > 1 && (
-                    <span className="ml-2 rounded bg-red-600/80 px-1.5 py-0.5 text-[10px] font-bold text-white">NEEDS ATTENTION</span>
-                  )}
-                </td>
-                <td className="px-4 py-3 text-slate-400">{r.bus_type}</td>
-                <td className="px-4 py-3 text-slate-300">{r.driver_name}</td>
-                <td className="px-4 py-3">
-                  <span className={`font-bold ${r.avg_rating >= 4 ? "text-emerald-400" : r.avg_rating >= 3 ? "text-amber-400" : "text-red-400"}`}>
-                    {r.avg_rating.toFixed(2)}
-                  </span>
-                  <div className="mt-1 h-1.5 w-20 rounded-full bg-slate-800">
-                    <div className={`h-1.5 rounded-full ${r.avg_rating >= 4 ? "bg-emerald-500" : r.avg_rating >= 3 ? "bg-amber-500" : "bg-red-500"}`}
-                      style={{ width: `${(r.avg_rating / 5) * 100}%` }} />
-                  </div>
-                </td>
-                <td className="px-4 py-3 text-slate-300">{r.reviews_count}</td>
-                <td className={`px-4 py-3 ${r.negative_count > 0 ? "text-red-400" : "text-slate-500"}`}>{r.negative_count}</td>
-                <td className="px-4 py-3">
-                  <div className="flex flex-wrap gap-1">
-                    {r.top_issue_tags.length > 0
-                      ? r.top_issue_tags.map((t) => <TagBadge key={t} tag={t} />)
-                      : <span className="text-xs text-slate-600">none</span>}
-                  </div>
-                </td>
-              </tr>
-            );
-          })}
-          {rows.length === 0 && (
-            <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-500">No fleet data yet.</td></tr>
-          )}
-        </tbody>
-      </table>
+    <div className="panel overflow-hidden">
+      <div className="overflow-x-auto">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Bus</th>
+              <th>Type</th>
+              <th>Driver</th>
+              <th>Avg rating</th>
+              <th>Reviews</th>
+              <th>Negative</th>
+              <th>Recurring issues</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r, i) => {
+              const worst = i === 0;
+              return (
+                <tr key={r.bus_id}>
+                  <td><span className="mono text-slate-500">{String(i + 1).padStart(2, "0")}</span></td>
+                  <td>
+                    <span className="mono font-semibold text-white">{r.bus_number}</span>
+                    {worst && rows.length > 1 && (
+                      <span className="status-pill ml-2 border border-red-400/30 bg-red-500/15 text-red-200">needs attention</span>
+                    )}
+                  </td>
+                  <td className="text-slate-400">{r.bus_type}</td>
+                  <td className="text-slate-300">{r.driver_name}</td>
+                  <td>
+                    <span className={`text-lg font-bold tracking-tight ${r.avg_rating >= 4 ? "text-emerald-300" : r.avg_rating >= 3 ? "text-amber-300" : "text-red-300"}`}>
+                      {r.avg_rating.toFixed(2)}
+                    </span>
+                    <div className="mt-2 h-1.5 w-24 overflow-hidden rounded-full bg-slate-800">
+                      <div className={`h-full rounded-full ${r.avg_rating >= 4 ? "bg-emerald-400" : r.avg_rating >= 3 ? "bg-amber-400" : "bg-red-500"}`}
+                        style={{ width: `${(r.avg_rating / 5) * 100}%` }} />
+                    </div>
+                  </td>
+                  <td className="text-slate-300">{r.reviews_count}</td>
+                  <td className={r.negative_count > 0 ? "font-semibold text-red-300" : "text-slate-600"}>{r.negative_count}</td>
+                  <td>
+                    <div className="flex max-w-64 flex-wrap gap-1">
+                      {r.top_issue_tags.length > 0
+                        ? r.top_issue_tags.map((t) => <TagBadge key={t} tag={t} />)
+                        : <span className="text-xs text-slate-600">none</span>}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+            {rows.length === 0 && (
+              <tr><td colSpan={8} className="py-12 text-center text-slate-500">No fleet data yet.</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

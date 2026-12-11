@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { apiBase, setToken } from "@/lib/api";
@@ -44,72 +45,87 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-950 p-4">
-      <div className="w-full max-w-md">
-        <div className="mb-8 text-center">
-          <div className="text-3xl font-bold tracking-tight text-white">FleetVoice AI</div>
-          <div className="mt-1 text-sm text-slate-400">Post-journey voice feedback for intercity bus fleets</div>
+    <main className="auth-shell">
+      <section className="auth-proof">
+        <Link href="/" className="brand-lockup">
+          <span className="brand-mark"><i /></span>
+          <span><strong>FleetVoice</strong><small>voice operations ai</small></span>
+        </Link>
+        <div className="auth-proof-copy">
+          <div className="section-index"><span>access</span><i /> operator cockpit <em>phone + whatsapp</em></div>
+          <h1>Run passenger feedback like infrastructure.</h1>
+          <p>Sign in to monitor live calls, hear passenger evidence, control campaigns and act on urgent fleet-quality signals.</p>
         </div>
+        <div className="auth-proof-grid">
+          <div><span>01</span><strong>voice evidence</strong><small>recordings + transcripts</small></div>
+          <div><span>02</span><strong>urgent escalation</strong><small>safety-first operations</small></div>
+          <div><span>03</span><strong>prepaid control</strong><small>₹3.20 connected minute</small></div>
+        </div>
+      </section>
 
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-7">
-          <div className="mb-6 grid grid-cols-2 rounded-lg bg-slate-950 p-1">
+      <section className="auth-panel-wrap">
+        <div className="auth-card">
+          <div className="auth-card-head">
+            <div>
+              <div className="mono text-[10px] font-semibold uppercase tracking-[0.14em] text-blue-300">operator access</div>
+              <h2>{mode === "login" ? "Welcome back" : "Create your fleet"}</h2>
+            </div>
+            <Link href="/" className="auth-home">home →</Link>
+          </div>
+
+          <div className="auth-tabs">
             {(["login", "signup"] as const).map((m) => (
-              <button key={m} onClick={() => { setMode(m); setError(""); }}
-                className={`rounded-md py-2 text-sm font-medium transition-colors ${mode === m ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-white"}`}>
-                {m === "login" ? "Sign in" : "New operator"}
+              <button key={m} type="button" onClick={() => { setMode(m); setError(""); }}
+                className={mode === m ? "active" : ""}>
+                {m === "login" ? "sign in" : "new operator"}
               </button>
             ))}
           </div>
 
-          <form onSubmit={submit} className="space-y-4">
+          <form onSubmit={submit} className="mt-6 space-y-4">
             {mode === "signup" && (
               <>
                 <div>
-                  <label className="mb-1 block text-xs uppercase tracking-wide text-slate-400">Company / fleet name</label>
+                  <label className="auth-label">company / fleet name</label>
                   <input required value={form.operator_name} placeholder="e.g. Sharma Transports"
-                    onChange={(e) => setForm({ ...form, operator_name: e.target.value })}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm" />
+                    onChange={(e) => setForm({ ...form, operator_name: e.target.value })} className="auth-input" />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs uppercase tracking-wide text-slate-400">Your full name</label>
+                  <label className="auth-label">your full name</label>
                   <input required value={form.full_name} placeholder="e.g. Anil Sharma"
-                    onChange={(e) => setForm({ ...form, full_name: e.target.value })}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm" />
+                    onChange={(e) => setForm({ ...form, full_name: e.target.value })} className="auth-input" />
                 </div>
               </>
             )}
             <div>
-              <label className="mb-1 block text-xs uppercase tracking-wide text-slate-400">Email</label>
+              <label className="auth-label">email</label>
               <input required type="email" value={form.email} placeholder="you@fleet.in"
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm" />
+                onChange={(e) => setForm({ ...form, email: e.target.value })} className="auth-input" />
             </div>
             <div>
-              <label className="mb-1 block text-xs uppercase tracking-wide text-slate-400">Password</label>
+              <label className="auth-label">password</label>
               <input required type="password" minLength={8} value={form.password} placeholder={mode === "signup" ? "minimum 8 characters" : ""}
-                onChange={(e) => setForm({ ...form, password: e.target.value })}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm" />
+                onChange={(e) => setForm({ ...form, password: e.target.value })} className="auth-input" />
             </div>
 
-            {error && <div className="rounded-lg bg-red-900/30 px-3 py-2 text-sm text-red-300">{error}</div>}
+            {error && <div className="rounded-xl border border-red-400/25 bg-red-400/10 px-3 py-2 text-sm text-red-200">{error}</div>}
 
-            <button type="submit" disabled={busy}
-              className="w-full rounded-lg bg-emerald-600 py-2.5 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50">
-              {busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create fleet account — free 50 min trial"}
+            <button type="submit" disabled={busy} className="action-button min-h-12 w-full disabled:opacity-50">
+              {busy ? "please wait…" : mode === "login" ? "sign in to cockpit" : "create account · free 50 minutes"}
             </button>
           </form>
 
           {mode === "login" && process.env.NEXT_PUBLIC_SHOW_DEMO_CREDS === "true" && (
-            <div className="mt-5 rounded-lg bg-slate-950/80 p-3 text-xs text-slate-500">
-              <span className="text-slate-400 font-medium">Demo account:</span> demo@humsafar.in / demo1234
+            <div className="mt-5 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs text-slate-500">
+              <span className="font-medium text-slate-400">Demo account:</span> demo@humsafar.in / demo1234
             </div>
           )}
-        </div>
 
-        <p className="mt-6 text-center text-xs text-slate-600">
-          TRAI-compliant service feedback calls only · passenger data protected under DPDP Act 2023
-        </p>
-      </div>
-    </div>
+          <p className="mt-6 text-center text-[11px] leading-relaxed text-slate-500">
+            TRAI-compliant service feedback calls only · passenger data protected under DPDP Act 2023
+          </p>
+        </div>
+      </section>
+    </main>
   );
 }

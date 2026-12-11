@@ -6,12 +6,12 @@ import { useEffect, useState } from "react";
 import { apiBase, getToken, setToken } from "@/lib/api";
 
 const NAV = [
-  { href: "/overview", label: "Overview" },
-  { href: "/calls", label: "Call Reviews" },
-  { href: "/fleet", label: "Fleet & Drivers" },
-  { href: "/campaigns", label: "Campaigns" },
-  { href: "/demo", label: "Live Demo" },
-  { href: "/settings", label: "Settings" },
+  { href: "/overview", label: "Overview", code: "01" },
+  { href: "/calls", label: "Call reviews", code: "02" },
+  { href: "/fleet", label: "Fleet & drivers", code: "03" },
+  { href: "/campaigns", label: "Campaigns", code: "04" },
+  { href: "/demo", label: "Live demo", code: "05" },
+  { href: "/settings", label: "Settings", code: "06" },
 ];
 
 interface Me {
@@ -48,7 +48,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   if (isPublicPage) return <>{children}</>;
   if (!ready) {
-    return <div className="flex min-h-screen items-center justify-center text-slate-500">Loading…</div>;
+    return (
+      <div className="cockpit-shell flex min-h-screen items-center justify-center">
+        <div className="mono text-xs uppercase tracking-[0.18em] text-slate-500">connecting operations cockpit…</div>
+      </div>
+    );
   }
 
   function logout() {
@@ -57,38 +61,50 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="flex min-h-screen">
-      <aside className="flex w-60 shrink-0 flex-col border-r border-slate-800 bg-slate-900/60 p-5">
-        <div className="mb-8">
-          <div className="text-lg font-bold tracking-tight">FleetVoice AI</div>
-          <div className="text-xs text-slate-400">{me?.operator_name || "…"}</div>
+    <div className="cockpit-shell">
+      <div className="cockpit-layout">
+        <div className="mobile-cockpit-nav">
+          <Link href="/overview" className="mobile-brand">FleetVoice</Link>
+          <nav>
+            {NAV.map((item) => (
+              <Link key={item.href} href={item.href} className={pathname === item.href ? "active" : ""}>{item.label}</Link>
+            ))}
+          </nav>
         </div>
-        <nav className="flex-1 space-y-1">
-          {NAV.map((item) => (
-            <Link
-              key={item.href}
-              href={item.href}
-              className={`block rounded-lg px-3 py-2 text-sm transition-colors ${
-                pathname === item.href
-                  ? "bg-slate-800 text-white font-medium"
-                  : "text-slate-300 hover:bg-slate-800 hover:text-white"
-              }`}
-            >
-              {item.label}
-            </Link>
-          ))}
-        </nav>
-        {me && (
-          <div className="mt-4 border-t border-slate-800 pt-4">
-            <div className="text-sm font-medium text-white">{me.full_name}</div>
-            <div className="text-xs text-slate-500">{me.role.toLowerCase()} · {me.email}</div>
-            <button onClick={logout} className="mt-2 text-xs text-slate-400 hover:text-red-400">
-              Sign out
-            </button>
+        <aside className="cockpit-sidebar">
+          <Link href="/overview" className="cockpit-brand">
+            <span className="brand-mark"><i /></span>
+            <span>
+              <strong>FleetVoice</strong>
+              <small>{me?.operator_name || "operator"}</small>
+            </span>
+          </Link>
+
+          <div className="cockpit-section-label">operations</div>
+          <nav className="cockpit-nav">
+            {NAV.map((item) => (
+              <Link key={item.href} href={item.href} className={pathname === item.href ? "active" : ""}>
+                <span>{item.label}</span>
+                <span className="mono mr-auto ml-3 text-[9px] text-slate-600">{item.code}</span>
+              </Link>
+            ))}
+          </nav>
+
+          <div className="cockpit-status">
+            <div className="status-line">voice system online</div>
+            {me && (
+              <div className="cockpit-user">
+                <strong>{me.full_name}</strong>
+                <span>{me.role.toLowerCase()} · {me.email}</span>
+                <button onClick={logout}>sign out →</button>
+              </div>
+            )}
           </div>
-        )}
-      </aside>
-      <main className="flex-1 overflow-x-hidden p-8">{children}</main>
+        </aside>
+        <main className="cockpit-main">
+          <div className="cockpit-content">{children}</div>
+        </main>
+      </div>
     </div>
   );
 }

@@ -10,14 +10,14 @@ MH-20-BL-4512,Aurangabad to Pune,Ramesh Pawar,Suresh Mane,TRP-2001,2025-06-10T14
 MH-20-BL-4512,Aurangabad to Pune,Ramesh Pawar,Suresh Mane,TRP-2001,2025-06-10T14:00:00+05:30,2025-06-10T14:25:00+05:30,Rohit Patil,9890123456,L12,hi-IN`;
 
 const STATUS_COLORS: Record<string, string> = {
-  QUEUED: "bg-amber-500/20 text-amber-300",
-  WHATSAPP_SENT: "bg-green-500/20 text-green-300",
-  DIALING: "bg-sky-500/20 text-sky-300",
-  IN_PROGRESS: "bg-blue-500/20 text-blue-300",
-  COMPLETED: "bg-emerald-500/20 text-emerald-300",
-  NO_ANSWER: "bg-slate-500/20 text-slate-300",
-  SHORT_DROP: "bg-orange-500/20 text-orange-300",
-  FAILED: "bg-red-500/20 text-red-300",
+  QUEUED: "border-amber-400/25 bg-amber-400/10 text-amber-200",
+  WHATSAPP_SENT: "border-green-400/25 bg-green-400/10 text-green-200",
+  DIALING: "border-sky-400/25 bg-sky-400/10 text-sky-200",
+  IN_PROGRESS: "border-blue-400/25 bg-blue-400/10 text-blue-200",
+  COMPLETED: "border-emerald-400/25 bg-emerald-400/10 text-emerald-200",
+  NO_ANSWER: "border-slate-500/25 bg-slate-500/10 text-slate-300",
+  SHORT_DROP: "border-orange-400/25 bg-orange-400/10 text-orange-200",
+  FAILED: "border-red-400/25 bg-red-400/10 text-red-200",
 };
 
 export default function CampaignsPage() {
@@ -61,96 +61,124 @@ export default function CampaignsPage() {
     URL.revokeObjectURL(url);
   }
 
+  const totalQueued = counts.QUEUED || 0;
+  const inProgress = (counts.DIALING || 0) + (counts.IN_PROGRESS || 0);
+  const completed = counts.COMPLETED || 0;
+
   return (
-    <div className="space-y-8">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold">Campaign Manager</h1>
-        <button onClick={() => setDrawerOpen(true)}
-          className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-500">
-          Test Call Now
-        </button>
-      </div>
-
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+    <div className="space-y-7">
+      <header className="page-header">
         <div>
-          <div
-            onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={(e) => {
-              e.preventDefault(); setDragging(false);
-              const f = e.dataTransfer.files?.[0];
-              if (f) handleFile(f);
-            }}
-            onClick={() => fileInput.current?.click()}
-            className={`flex h-48 cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed transition-colors ${
-              dragging ? "border-emerald-500 bg-emerald-900/20" : "border-slate-700 bg-slate-900/40 hover:border-slate-500"
-            }`}
-          >
-            <div className="text-4xl mb-2">⇪</div>
-            <div className="font-medium">Drop trip manifest CSV here</div>
-            <div className="text-xs text-slate-500 mt-1">or click to browse — passengers are auto-scheduled 45 min after actual arrival</div>
-            <input ref={fileInput} type="file" accept=".csv" className="hidden"
-              onChange={(e) => { const f = e.target.files?.[0]; if (f) handleFile(f); e.target.value = ""; }} />
-          </div>
-          <button onClick={downloadSample} className="mt-3 text-sm text-sky-400 hover:underline">
-            Download sample CSV template
-          </button>
-          {uploadState.kind !== "idle" && (
-            <div className={`mt-3 rounded-lg p-3 text-sm ${uploadState.kind === "ok" ? "bg-emerald-900/30 text-emerald-300" : "bg-red-900/30 text-red-300"}`}>
-              {uploadState.message}
-            </div>
-          )}
+          <div className="page-eyebrow">04 / outbound operations</div>
+          <h1 className="page-title">Campaign control tower</h1>
+          <p className="page-subtitle">Upload manifests, monitor live queue movement and place controlled test calls before scaling passenger outreach.</p>
         </div>
+        <button onClick={() => setDrawerOpen(true)} className="action-button">test call now →</button>
+      </header>
 
-        <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-          <h2 className="mb-4 font-semibold">Live Queue Monitor</h2>
-          <div className="grid grid-cols-2 gap-3">
-            {Object.entries(counts).map(([status, count]) => (
-              <div key={status} className={`rounded-lg px-3 py-2 ${STATUS_COLORS[status] || "bg-slate-800"}`}>
-                <div className="text-xs">{status.replace(/_/g, " ")}</div>
-                <div className="text-2xl font-bold">{count}</div>
-              </div>
-            ))}
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1.1fr_.9fr]">
+        <section className="panel overflow-hidden">
+          <div className="border-b border-slate-800/80 px-5 py-4">
+            <h2 className="panel-title">Manifest ingestion</h2>
+            <p className="panel-caption">CSV trips become scheduled passenger jobs 45 minutes after actual arrival.</p>
           </div>
-        </div>
+          <div className="panel-inner">
+            <div
+              onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault(); setDragging(false);
+                const f = e.dataTransfer.files?.[0];
+                if (f) handleFile(f);
+              }}
+              onClick={() => fileInput.current?.click()}
+              className={`relative flex h-64 cursor-pointer flex-col items-center justify-center overflow-hidden rounded-2xl border border-dashed transition-all ${
+                dragging ? "border-blue-400 bg-blue-500/12" : "border-slate-700 bg-slate-950/50 hover:border-blue-400/70 hover:bg-blue-500/6"
+              }`}
+            >
+              <div className="absolute inset-0 opacity-[0.05] [background-image:linear-gradient(90deg,#fff_1px,transparent_1px),linear-gradient(#fff_1px,transparent_1px)] [background-size:28px_28px]" />
+              <div className="mono relative rounded-full border border-blue-400/25 bg-blue-400/10 px-3 py-1 text-[9px] uppercase tracking-[0.12em] text-blue-200">csv ingestion</div>
+              <div className="relative mt-5 text-3xl font-bold tracking-tight">Drop trip manifest here</div>
+              <div className="relative mt-2 max-w-md text-center text-sm leading-relaxed text-slate-500">or click to browse — duplicate passengers are blocked and calls obey the 09:00–21:00 IST window</div>
+              <input ref={fileInput} type="file" accept=".csv" className="hidden"
+                onChange={(e) => { const f = e.target.files?.[0]; if (f) handleFile(f); e.target.value = ""; }} />
+            </div>
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <button onClick={downloadSample} className="ghost-button">download csv template</button>
+              <span className="mono text-[10px] uppercase tracking-[0.08em] text-slate-600">hindi · marathi · english</span>
+            </div>
+            {uploadState.kind !== "idle" && (
+              <div className={`mt-4 rounded-xl border px-4 py-3 text-sm ${uploadState.kind === "ok" ? "border-emerald-400/25 bg-emerald-400/10 text-emerald-200" : "border-red-400/25 bg-red-400/10 text-red-200"}`}>
+                {uploadState.message}
+              </div>
+            )}
+          </div>
+        </section>
+
+        <section className="panel overflow-hidden">
+          <div className="border-b border-slate-800/80 px-5 py-4">
+            <h2 className="panel-title">Live queue monitor</h2>
+            <p className="panel-caption">Worker state refreshes every 5 seconds.</p>
+          </div>
+          <div className="panel-inner">
+            <div className="mb-5 grid grid-cols-3 gap-3">
+              <div className="metric-card"><div className="metric-label">queued</div><div className="metric-value text-amber-300">{totalQueued}</div></div>
+              <div className="metric-card"><div className="metric-label">active</div><div className="metric-value text-blue-300">{inProgress}</div></div>
+              <div className="metric-card"><div className="metric-label">completed</div><div className="metric-value text-emerald-300">{completed}</div></div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              {Object.entries(counts).map(([status, count]) => (
+                <div key={status} className={`rounded-xl border px-4 py-3 ${STATUS_COLORS[status] || "border-slate-700 bg-slate-900"}`}>
+                  <div className="mono text-[9px] uppercase tracking-[0.1em]">{status.replace(/_/g, " ")}</div>
+                  <div className="mt-2 text-2xl font-bold tracking-tight">{count}</div>
+                </div>
+              ))}
+              {Object.keys(counts).length === 0 && <div className="col-span-2 py-8 text-center text-sm text-slate-500">No queue telemetry yet.</div>}
+            </div>
+          </div>
+        </section>
       </div>
 
-      <div>
-        <h2 className="mb-3 font-semibold">Recent Call Jobs</h2>
-        <div className="overflow-hidden rounded-xl border border-slate-800">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-900 text-left text-xs uppercase text-slate-400">
+      <section className="panel overflow-hidden">
+        <div className="flex items-center justify-between border-b border-slate-800/80 px-5 py-4">
+          <div>
+            <h2 className="panel-title">Recent call jobs</h2>
+            <p className="panel-caption">Latest passenger outreach state, attempts and talk time.</p>
+          </div>
+          <span className="mono text-[10px] uppercase tracking-[0.1em] text-slate-500">25 most recent</span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="data-table">
+            <thead>
               <tr>
-                <th className="px-4 py-3">Passenger</th>
-                <th className="px-4 py-3">Phone</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Trigger</th>
-                <th className="px-4 py-3">Scheduled</th>
-                <th className="px-4 py-3">Attempts</th>
-                <th className="px-4 py-3">Talk time</th>
+                <th>Passenger</th>
+                <th>Phone</th>
+                <th>Status</th>
+                <th>Trigger</th>
+                <th>Scheduled</th>
+                <th>Attempts</th>
+                <th>Talk time</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800">
+            <tbody>
               {jobs.map((j) => (
-                <tr key={j.id} className="bg-slate-900/40">
-                  <td className="px-4 py-2.5 font-medium">{j.passenger_name}</td>
-                  <td className="px-4 py-2.5 font-mono text-xs text-slate-400">{j.passenger_phone}</td>
-                  <td className="px-4 py-2.5">
-                    <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_COLORS[j.status] || "bg-slate-700"}`}>{j.status}</span>
-                  </td>
-                  <td className="px-4 py-2.5 text-xs text-slate-400">{j.trigger_reason.replace(/_/g, " ")}</td>
-                  <td className="px-4 py-2.5 text-xs text-slate-400">{new Date(j.scheduled_at).toLocaleString("en-IN")}</td>
-                  <td className="px-4 py-2.5 text-slate-400">{j.attempt_count}</td>
-                  <td className="px-4 py-2.5 text-slate-400">{j.connected_seconds}s</td>
+                <tr key={j.id}>
+                  <td className="font-semibold text-white">{j.passenger_name}</td>
+                  <td><span className="mono text-xs text-slate-400">{j.passenger_phone}</span></td>
+                  <td><span className={`status-pill border ${STATUS_COLORS[j.status] || "border-slate-600 bg-slate-800 text-slate-300"}`}>{j.status}</span></td>
+                  <td className="text-xs text-slate-400">{j.trigger_reason.replace(/_/g, " ")}</td>
+                  <td><span className="mono text-[10px] text-slate-500">{new Date(j.scheduled_at).toLocaleString("en-IN")}</span></td>
+                  <td className="text-slate-400">{j.attempt_count}</td>
+                  <td><span className="mono text-xs text-slate-400">{j.connected_seconds}s</span></td>
                 </tr>
               ))}
               {jobs.length === 0 && (
-                <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-500">No call jobs yet — upload a manifest to begin.</td></tr>
+                <tr><td colSpan={7} className="py-12 text-center text-slate-500">No call jobs yet — upload a manifest to begin.</td></tr>
               )}
             </tbody>
           </table>
         </div>
-      </div>
+      </section>
 
       <TestCallDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
     </div>

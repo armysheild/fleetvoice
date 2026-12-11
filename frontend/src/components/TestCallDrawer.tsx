@@ -29,11 +29,11 @@ export default function TestCallDrawer({ open, onClose }: { open: boolean; onClo
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/60" onClick={onClose}>
-      <div className="h-full w-full max-w-md border-l border-slate-700 bg-slate-900 p-6" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-sm" onClick={onClose}>
+      <div className="h-full w-full max-w-md border-l border-slate-700 bg-[#070b18] p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-6 flex items-center justify-between">
-          <h2 className="text-lg font-bold">Test Call Now</h2>
-          <button onClick={onClose} className="rounded-lg bg-slate-800 px-3 py-1 text-sm hover:bg-slate-700">Close</button>
+          <div><div className="page-eyebrow">controlled live test</div><h2 className="mt-1 text-2xl font-bold tracking-tight">Test Call Now</h2></div>
+          <button onClick={onClose} className="ghost-button">Close</button>
         </div>
         <p className="mb-4 text-sm text-slate-400">
           Place an immediate live outbound call to your own phone and talk to the AI feedback agent.
@@ -48,30 +48,30 @@ export default function TestCallDrawer({ open, onClose }: { open: boolean; onClo
               ["bus_number", "Bus number", "MH-20-BL-4512"],
             ] as const).map(([key, label, ph]) => (
               <div key={key}>
-                <label className="mb-1 block text-xs uppercase tracking-wide text-slate-400">{label}</label>
+                <label className="form-label">{label}</label>
                 <input
                   required
                   value={form[key]}
                   placeholder={ph}
                   onChange={(e) => setForm({ ...form, [key]: e.target.value })}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+                  className="form-input"
                 />
               </div>
             ))}
             {state === "error" && <div className="text-sm text-red-400">{error}</div>}
             <button type="submit" disabled={state === "sending"}
-              className="w-full rounded-lg bg-emerald-600 py-2.5 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50">
+              className="action-button w-full disabled:opacity-50">
               {state === "sending" ? "Placing call…" : "Call me now"}
             </button>
           </form>
         ) : (
-          <div className="rounded-xl border border-emerald-700 bg-emerald-900/20 p-5 space-y-2">
+          <div className="rounded-xl border border-emerald-400/25 bg-emerald-400/10 p-5 space-y-2">
             <div className="font-semibold text-emerald-300">Call queued successfully</div>
             <div className="text-sm text-slate-300">Job ID: <span className="font-mono text-xs">{result!.id}</span></div>
             <div className="text-sm text-slate-300">Dialing: <span className="font-mono">{result!.passenger_phone}</span></div>
             <div className="text-sm text-slate-400">Keep your phone handy — the AI agent will greet you by name and ask about your {form.route_name} journey.</div>
             <button onClick={() => { setState("idle"); onClose(); }}
-              className="mt-2 rounded-lg bg-slate-800 px-4 py-2 text-sm hover:bg-slate-700">Done</button>
+              className="ghost-button mt-2">Done</button>
           </div>
         )}
       </div>

@@ -127,12 +127,12 @@ export default function AudioTranscriptPlayer({ review }: { review: CallReviewOu
       {review.recording_url && !audioError ? (
         <>
           <audio ref={audioRef} src={review.recording_url} onEnded={() => setPlaying(false)} preload="auto" />
-          <div className="flex items-center gap-3">
-            <button onClick={toggle} className="h-10 w-10 shrink-0 rounded-full bg-emerald-600 text-white hover:bg-emerald-500 text-sm font-bold">
+          <div className="rounded-2xl border border-slate-800 bg-slate-950/80 p-4"><div className="flex items-center gap-3">
+            <button onClick={toggle} className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#3047ff] text-white shadow-[0_12px_32px_rgba(48,71,255,0.35)] transition-transform hover:scale-105 text-sm font-bold">
               {playing ? "❚❚" : "▶"}
             </button>
             <div className="flex-1">
-              <canvas ref={canvasRef} onClick={seek} className="w-full cursor-pointer rounded bg-slate-950" style={{ height: 80 }} />
+              <canvas ref={canvasRef} onClick={seek} className="w-full cursor-pointer rounded-xl border border-slate-800 bg-[#030714]" style={{ height: 88 }} />
               <div className="mt-1 flex justify-between text-[10px] text-slate-500">
                 <span>{(currentMs / 1000).toFixed(1)}s</span>
                 <span><span className="text-emerald-400">■</span> passenger · <span className="text-sky-400">■</span> agent</span>
@@ -140,19 +140,21 @@ export default function AudioTranscriptPlayer({ review }: { review: CallReviewOu
               </div>
             </div>
           </div>
+          <div className="mono mt-3 flex items-center justify-between border-t border-slate-800/80 pt-3 text-[9px] uppercase tracking-[0.08em] text-slate-500"><span>stereo evidence waveform</span><span>click waveform to seek</span></div>
+        </div>
         </>
       ) : (
         <div className="text-xs text-slate-500">{audioError ? "Recording could not be decoded." : "No recording available."}</div>
       )}
 
-      <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+      <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
         {review.transcript.map((t, i) => (
           <div key={i} className={`flex ${t.speaker === "agent" ? "justify-start" : "justify-end"}`}>
             <div
               className={`max-w-[80%] rounded-xl px-3 py-2 text-sm transition-colors ${
                 i === activeIdx
-                  ? t.speaker === "agent" ? "bg-sky-600/50 border border-sky-400" : "bg-emerald-600/50 border border-emerald-400"
-                  : t.speaker === "agent" ? "bg-slate-800" : "bg-slate-700/70"
+                  ? t.speaker === "agent" ? "border border-sky-400/60 bg-sky-500/20" : "border border-emerald-400/60 bg-emerald-500/20"
+                  : t.speaker === "agent" ? "border border-slate-700/80 bg-slate-900" : "border border-slate-700 bg-slate-800/80"
               }`}
             >
               <div className="text-[10px] uppercase tracking-wide text-slate-400 mb-0.5">
@@ -164,11 +166,11 @@ export default function AudioTranscriptPlayer({ review }: { review: CallReviewOu
         ))}
       </div>
 
-      <div className="rounded-lg bg-slate-800/60 p-3">
+      <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
         <div className="mb-1 flex flex-wrap gap-1">
           {review.issue_tags.map((t) => <TagBadge key={t} tag={t} />)}
         </div>
-        <p className="text-sm text-slate-300">{review.ai_summary}</p>
+        <div className="mono mb-2 text-[9px] uppercase tracking-[0.12em] text-slate-500">ai extraction summary</div><p className="text-sm leading-relaxed text-slate-200">{review.ai_summary}</p>
       </div>
     </div>
   );

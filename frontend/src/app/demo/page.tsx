@@ -334,81 +334,106 @@ export default function DemoPage() {
 
   if (!supported) {
     return (
-      <div className="max-w-xl">
-        <h1 className="text-2xl font-bold mb-4">Live Voice Demo</h1>
-        <div className="rounded-xl border border-red-700 bg-red-900/20 p-5 text-sm">
-          This demo needs a browser with microphone capture, WebSocket and speech synthesis support.
-          Use current Chrome or Edge and allow microphone access.
-        </div>
+      <div className="panel mx-auto max-w-xl p-6 text-sm text-red-200">
+        This demo needs a browser with microphone capture, WebSocket and speech synthesis support. Use current Chrome or Edge and allow microphone access.
       </div>
     );
   }
 
+  const active = callState === "listening" || callState === "speaking" || callState === "thinking";
+
   return (
-    <div className="mx-auto max-w-2xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold">Live Voice Demo</h1>
-        <p className="mt-1 text-sm text-slate-400">
-          Your browser becomes the phone. Microphone audio is recognized by the production Sarvam STT path,
-          and replies use the production Sarvam conversation logic. Allow microphone access when prompted.
-        </p>
-      </div>
-
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 text-center space-y-4">
-        <div className={`mx-auto flex h-24 w-24 items-center justify-center rounded-full text-3xl transition-all ${
-          callState === "listening" ? "bg-emerald-600 animate-pulse" :
-          callState === "speaking" ? "bg-sky-600" :
-          callState === "thinking" ? "bg-amber-600 animate-pulse" : "bg-slate-700"
-        }`}>
-          {callState === "listening" ? "🎙" : callState === "speaking" ? "🔊" : callState === "thinking" ? "…" : "📞"}
+    <div className="space-y-7">
+      <header className="page-header">
+        <div>
+          <div className="page-eyebrow">05 / live voice proof</div>
+          <h1 className="page-title">Browser voice console</h1>
+          <p className="page-subtitle">Your browser becomes the phone using the production Sarvam realtime STT path and the same conversation brain used on passenger calls.</p>
         </div>
-        <div className="text-sm font-medium text-slate-300">{stateLabel[callState]}</div>
-        {interim && <div className="text-sm italic text-emerald-300">“{interim}”</div>}
-
-        <div className="flex items-center justify-center gap-3">
-          {callState === "idle" || callState === "ended" ? (
-            <>
-              <select value={language} onChange={(e) => setLanguage(e.target.value)}
-                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm">
-                <option value="hi-IN">Hindi (hi-IN)</option>
-                <option value="mr-IN">Marathi (mr-IN)</option>
-                <option value="en-IN">English (en-IN)</option>
-              </select>
-              <button onClick={() => void startCall()}
-                className="rounded-lg bg-emerald-600 px-6 py-2.5 font-semibold text-white hover:bg-emerald-500">
-                Start demo call
-              </button>
-            </>
-          ) : (
-            <button onClick={endCall}
-              className="rounded-lg bg-red-600 px-6 py-2.5 font-semibold text-white hover:bg-red-500">
-              End call
-            </button>
-          )}
+        <div className="metric-card min-w-40">
+          <div className="metric-label">engine state</div>
+          <div className={`mt-3 text-xl font-bold tracking-tight ${active ? "text-blue-300" : "text-emerald-300"}`}>{active ? "active" : "ready"}</div>
+          <div className="metric-sub">{language} · sarvam realtime</div>
         </div>
-        {engine && <div className="text-xs text-slate-500">brain: {engine}</div>}
-        {error && <div className="text-xs text-red-400">{error}</div>}
-      </div>
+      </header>
 
-      <div className="space-y-2">
-        {turns.map((t, i) => (
-          <div key={i} className={`flex ${t.speaker === "agent" ? "justify-start" : "justify-end"}`}>
-            <div className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${t.speaker === "agent" ? "bg-slate-800" : "bg-emerald-900/40"}`}>
-              <div className="mb-0.5 text-[10px] uppercase tracking-wide text-slate-400">
-                {t.speaker === "agent" ? "AI Agent" : "You"}
-              </div>
-              {t.text}
-            </div>
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[.9fr_1.1fr]">
+        <section className="panel overflow-hidden">
+          <div className="border-b border-slate-800/80 px-5 py-4">
+            <h2 className="panel-title">Voice session</h2>
+            <p className="panel-caption">Microphone → Saaras realtime STT → Sarvam conversation → browser speech output.</p>
           </div>
-        ))}
+          <div className="panel-inner flex min-h-[520px] flex-col items-center justify-center text-center">
+            <div className={`voice-orb ${active ? "active" : ""} ${callState}`}>
+              <div className="orb-ring" />
+              <div className="orb-core">
+                <div className="voice-bars" aria-hidden="true">
+                  {Array.from({ length: 9 }, (_, i) => <span key={i} style={{ animationDelay: `${i * 70}ms` }} />)}
+                </div>
+              </div>
+            </div>
+            <div className="mono mt-7 text-[10px] font-semibold uppercase tracking-[0.14em] text-blue-300">{stateLabel[callState]}</div>
+            {interim && <div className="mt-4 max-w-md rounded-xl border border-emerald-400/20 bg-emerald-400/8 px-4 py-3 text-sm italic text-emerald-200">“{interim}”</div>}
+
+            <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+              {callState === "idle" || callState === "ended" ? (
+                <>
+                  <select value={language} onChange={(e) => setLanguage(e.target.value)} className="form-select w-44">
+                    <option value="hi-IN">Hindi (hi-IN)</option>
+                    <option value="mr-IN">Marathi (mr-IN)</option>
+                    <option value="en-IN">English (en-IN)</option>
+                  </select>
+                  <button onClick={() => void startCall()} className="action-button">start demo call</button>
+                </>
+              ) : (
+                <button onClick={endCall} className="action-button border-red-400/50 bg-red-500 shadow-[0_12px_28px_rgba(239,68,68,0.22)]">end call</button>
+              )}
+            </div>
+            <div className="mono mt-5 flex flex-wrap justify-center gap-2 text-[9px] uppercase tracking-[0.08em] text-slate-500">
+              <span className="rounded-full border border-slate-800 px-2 py-1">mic pcm 8khz</span>
+              <span className="rounded-full border border-slate-800 px-2 py-1">saaras v4</span>
+              <span className="rounded-full border border-slate-800 px-2 py-1">production prompt</span>
+            </div>
+            {engine && <div className="mono mt-4 text-[10px] uppercase tracking-[0.08em] text-slate-500">brain: {engine}</div>}
+            {error && <div className="mt-4 max-w-md rounded-xl border border-red-400/25 bg-red-400/10 px-4 py-3 text-sm text-red-200">{error}</div>}
+          </div>
+        </section>
+
+        <section className="panel flex min-h-[620px] flex-col overflow-hidden">
+          <div className="flex items-center justify-between border-b border-slate-800/80 px-5 py-4">
+            <div>
+              <h2 className="panel-title">Conversation transcript</h2>
+              <p className="panel-caption">Live turns appear exactly as the browser demo hears and speaks them.</p>
+            </div>
+            <span className="mono text-[10px] uppercase tracking-[0.1em] text-slate-500">{turns.length} turns</span>
+          </div>
+          <div className="flex-1 space-y-3 overflow-y-auto p-5">
+            {turns.length === 0 && (
+              <div className="flex h-full flex-col items-center justify-center text-center">
+                <div className="mono rounded-full border border-slate-800 px-3 py-1 text-[9px] uppercase tracking-[0.12em] text-slate-500">waiting for session</div>
+                <p className="mt-4 max-w-sm text-sm leading-relaxed text-slate-500">Start the demo and speak naturally in Hindi, Marathi, English or Hinglish. This transcript will become a live voice conversation.</p>
+              </div>
+            )}
+            {turns.map((t, i) => (
+              <div key={i} className={`flex ${t.speaker === "agent" ? "justify-start" : "justify-end"}`}>
+                <div className={`max-w-[82%] rounded-2xl border px-4 py-3 text-sm leading-relaxed ${t.speaker === "agent" ? "border-slate-800 bg-slate-900" : "border-emerald-400/20 bg-emerald-400/10"}`}>
+                  <div className="mono mb-1 text-[9px] uppercase tracking-[0.1em] text-slate-500">
+                    {t.speaker === "agent" ? "ai agent" : "you"}
+                  </div>
+                  {t.text}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
       </div>
 
-      <div className="rounded-lg bg-slate-900/40 p-4 text-xs text-slate-500">
-        <span className="font-medium text-slate-400">How this maps to production:</span> this demo now sends
-        browser microphone PCM into the same Sarvam realtime STT client used by Plivo calls, then uses the
-        same Sarvam conversation prompt and turn structure. Only the final audio playback transport differs:
-        production calls use Plivo/Sarvam TTS, while this browser demo uses browser speech synthesis.
-      </div>
+      <section className="panel panel-inner">
+        <div className="mono mb-2 text-[9px] uppercase tracking-[0.12em] text-slate-500">production mapping</div>
+        <p className="max-w-4xl text-sm leading-relaxed text-slate-400">
+          This demo sends browser microphone PCM into the same Sarvam realtime STT client used by Plivo calls, then uses the same Sarvam conversation prompt and turn structure. Only final playback transport differs: production calls use Plivo/Sarvam TTS, while this browser demo uses browser speech synthesis.
+        </p>
+      </section>
     </div>
   );
 }

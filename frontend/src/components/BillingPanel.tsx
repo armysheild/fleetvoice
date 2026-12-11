@@ -87,7 +87,7 @@ export default function BillingPanel() {
           }
         },
         modal: { ondismiss: () => setState({ tier: "", status: "idle" }) },
-        theme: { color: "#059669" },
+        theme: { color: "#3047ff" },
       });
       rzp.open();
     } catch (e) {
@@ -98,8 +98,8 @@ export default function BillingPanel() {
   if (!usage) return null;
 
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-5">
-      <h2 className="font-semibold">Plan & Billing</h2>
+    <div className="panel overflow-hidden">
+      <div className="border-b border-slate-800/80 px-5 py-4"><h2 className="panel-title">Plan and prepaid billing</h2><p className="panel-caption">₹3.20 per connected minute · 30-second minimum · credits do not expire.</p></div><div className="panel-inner space-y-5">
 
       <div>
         <div className="mb-1 flex justify-between text-sm">
@@ -125,17 +125,17 @@ export default function BillingPanel() {
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {plans.map((p) => (
           <div key={p.tier}
-            className={`rounded-xl border p-4 ${p.current ? "border-emerald-500 bg-emerald-900/10" : "border-slate-700 bg-slate-950"}`}>
+            className={`rounded-2xl border p-4 transition-colors ${p.current ? "border-blue-400/50 bg-blue-500/10" : "border-slate-800 bg-slate-950/60 hover:border-slate-600"}`}>
             <div className="font-semibold">{p.tier}</div>
             <div className="mt-1 text-xl font-bold">{(p.price_inr ?? p.price_inr_monthly ?? 0) === 0 ? "Free" : `₹${(p.price_inr ?? p.price_inr_monthly ?? 0).toLocaleString()}`}<span className="text-xs font-normal text-slate-500">{(p.price_inr ?? p.price_inr_monthly ?? 0) === 0 ? "" : " one-time"}</span></div>
             <div className="mt-1 text-xs text-slate-400">{(p.minutes ?? p.monthly_minutes ?? 0).toLocaleString()} prepaid min · ₹{p.effective_rate_per_minute}/min</div>
             {p.current ? (
-              <div className="mt-3 text-xs font-medium text-emerald-400">Current plan</div>
+              <div className="mono mt-3 text-[10px] font-semibold uppercase tracking-[0.09em] text-blue-300">Current plan</div>
             ) : p.tier !== "TRIAL" ? (
               <button
                 onClick={() => upgrade(p.tier)}
                 disabled={!keyId || (state.status === "working" && state.tier === p.tier)}
-                className="mt-3 w-full rounded-lg bg-slate-800 py-1.5 text-xs font-medium text-white hover:bg-emerald-600 disabled:opacity-40"
+                className="action-button mt-3 min-h-9 w-full text-xs disabled:opacity-40"
               >
                 {state.status === "working" && state.tier === p.tier ? "Opening checkout…" : "Buy minutes"}
               </button>
@@ -154,6 +154,7 @@ export default function BillingPanel() {
           Online payments activate once the platform configures Razorpay keys. Contact sales for manual minute purchase.
         </div>
       )}
+      </div>
     </div>
   );
 }
