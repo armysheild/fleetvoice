@@ -4,6 +4,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import cast, func, select, String
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import get_current_user
@@ -15,6 +16,12 @@ from ..storage import presigned_url
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/calls", tags=["calls"])
+
+
+def issue_tag_filter(issue_tag: str, dialect_name: str):
+    if dialect_name == "postgresql":
+        return cast(CallReview.issue_tags, JSONB).contains([issue_tag])
+    return cast(CallReview.issue_tags, String).like(f'%"{issue_tag}"%')
 
 
 def _job_out(job: CallJob) -> CallJobOut:
@@ -84,10 +91,7 @@ async def list_reviews(
     if search:
         q = q.where(CallJob.passenger_name.ilike(f"%{search}%"))
     if issue_tag:
-        if db.bind.dialect.name == "postgresql":
-            q = q.where(CallReview.issue_tags.contains([issue_tag]))
-        else:
-            q = q.where(cast(CallReview.issue_tags, String).like(f'%"{issue_tag}"%'))
+        q = q.where(issue_tag_filter(issue_tag, db.bind.dialect.name))
     q = q.limit(limit).offset(offset)
 
     rows = (await db.execute(q)).all()

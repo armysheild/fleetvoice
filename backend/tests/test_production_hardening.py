@@ -338,3 +338,48 @@ def test_plivo_v3_signature_accepts_sdk_signed_post_and_ws(monkeypatch):
     assert verify_plivo_ws_upgrade("abc", {
         "X-Plivo-Signature-V3": "bad", "X-Plivo-Signature-V3-Nonce": "nonce",
     }) is False
+
+
+def test_postgres_issue_tag_filter_uses_jsonb_containment():
+    from sqlalchemy.dialects import postgresql
+    from app.api.calls import issue_tag_filter
+
+    sql = str(select(CallReview.id).where(
+        issue_tag_filter("AC_COOLING", "postgresql")
+    ).compile(dialect=postgresql.dialect()))
+    assert "@>" in sql
+    assert "LIKE" not in sql.upper()
+
+
+async def test_reviews_issue_tag_filter_returns_only_matching_review():
+    async with client() as c:
+        data = await signup(c, "issue-filter@fleet.in")
+        operator_id = data["user"]["operator_id"]
+
+    async with SessionLocal() as db:
+        bus = Bus(operator_id=operator_id, bus_number="MH-01-AC-1")
+        db.add(bus)
+        await db.flush()
+        now = datetime.now(timezone.utc)
+        trip = Trip(operator_id=operator_id, bus_id=bus.id, route_name="A to B", driver_name="Driver",
+                    scheduled_arrival=now, actual_arrival=now)
+        db.add(trip)
+        await db.flush()
+        job = CallJob(operator_id=operator_id, trip_id=trip.id, passenger_name="Passenger",
+                      passenger_phone="+919812345678", scheduled_at=now, status=CallStatus.COMPLETED)
+        db.add(job)
+        await db.flush()
+        db.add(CallReview(call_job_id=job.id, operator_id=operator_id, bus_id=bus.id,
+                          rating=3, sentiment="NEUTRAL", issue_tags=["AC_COOLING", "CLEANLINESS"],
+                          urgent_escalation=False, detected_language="hi-IN", transcript=[], ai_summary="AC issue"))
+        await db.commit()
+
+    async with client() as c:
+        match = await c.get("/api/v1/calls/reviews?issue_tag=AC_COOLING", headers=auth(data["token"]))
+        assert match.status_code == 200, match.text
+        assert len(match.json()) == 1
+        assert match.json()[0]["issue_tags"] == ["AC_COOLING", "CLEANLINESS"]
+
+        miss = await c.get("/api/v1/calls/reviews?issue_tag=RASH_DRIVING", headers=auth(data["token"]))
+        assert miss.status_code == 200, miss.text
+        assert miss.json() == []
