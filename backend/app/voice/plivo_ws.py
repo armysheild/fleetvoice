@@ -41,11 +41,30 @@ MAX_TURNS = 8
 CLOSING_BUFFER_SECONDS = 12
 
 GOODBYE_MARKERS = ("bye", "alvida", "dhanyavaad", "thank you", "thanks", "नमस्ते धन्यवाद")
+AUTO_LANGUAGE = "auto"
+DEFAULT_VOICE_LANGUAGE = "hi-IN"
 CLOSING_LINES = {
     "hi": "धन्यवाद! आपकी प्रतिक्रिया हमारे लिए बहुत महत्वपूर्ण है। आपका दिन शुभ हो।",
     "mr": "धन्यवाद! तुमचा अभिप्राय आमच्यासाठी खूप महत्त्वाचा आहे. तुमचा दिवस शुभ हो.",
     "en": "Thank you for your feedback. Have a great day. Goodbye.",
+    "bn": "ধন্যবাদ! আপনার মতামত আমাদের কাছে খুবই গুরুত্বপূর্ণ। আপনার দিনটি শুভ হোক।",
+    "gu": "આભાર! તમારો અભિપ્રાય અમારા માટે ખૂબ મહત્વનો છે. તમારો દિવસ શુભ રહે.",
+    "kn": "ಧನ್ಯವಾದ! ನಿಮ್ಮ ಅಭಿಪ್ರಾಯ ನಮಗೆ ತುಂಬಾ ಮುಖ್ಯ. ನಿಮ್ಮ ದಿನ ಶುಭವಾಗಲಿ.",
+    "pa": "ਧੰਨਵਾਦ! ਤੁਹਾਡਾ ਸੁਝਾਅ ਸਾਡੇ ਲਈ ਬਹੁਤ ਮਹੱਤਵਪੂਰਨ ਹੈ। ਤੁਹਾਡਾ ਦਿਨ ਸ਼ੁਭ ਹੋਵੇ।",
+    "ta": "நன்றி! உங்கள் கருத்து எங்களுக்கு மிகவும் முக்கியமானது. உங்கள் நாள் நன்றாக அமையட்டும்.",
+    "te": "ధన్యవాదాలు! మీ అభిప్రాయం మాకు చాలా ముఖ్యమైనది. మీ రోజు శుభంగా ఉండాలని కోరుకుంటున్నాము.",
 }
+
+
+def canonical_voice_language(value: str | None) -> Optional[str]:
+    """Return a Sarvam Indian voice-language code for supported TTS languages."""
+    raw = (value or "").strip().replace("_", "-")
+    if not raw or raw == AUTO_LANGUAGE:
+        return None
+    lang = raw.split("-", 1)[0].lower()
+    if lang not in CLOSING_LINES:
+        return None
+    return f"{lang}-IN"
 
 
 class OutboundPacer:
@@ -137,6 +156,7 @@ class VoiceCallSession:
         self.operator: Optional[Operator] = None
         self.trip: Optional[Trip] = None
         self.bus: Optional[Bus] = None
+        self.detected_language: Optional[str] = None
 
     # ---------------- plumbing ----------------
 
@@ -179,7 +199,7 @@ class VoiceCallSession:
             # waiting for vendor STT setup; media can arrive within milliseconds.
             tasks = [asyncio.create_task(self._plivo_rx_loop())]
 
-            self.stt = self.stt_factory(language=self.job.preferred_language)
+            self.stt = self.stt_factory(language=self.job.preferred_language or AUTO_LANGUAGE)
             try:
                 await self.stt.connect()
                 tasks.append(asyncio.create_task(self._stt_event_loop()))
@@ -286,7 +306,11 @@ class VoiceCallSession:
             if mtype == "vad.speech_start":
                 await self._handle_barge_in()
             elif mtype == "transcript.final":
-                text = (msg.get("data") or {}).get("transcript", "").strip()
+                data = msg.get("data") or {}
+                detected = canonical_voice_language(data.get("language_code"))
+                if detected:
+                    self.detected_language = detected
+                text = data.get("transcript", "").strip()
                 if text:
                     # merge consecutive finals: a passenger's pause should not
                     # split one utterance into two agent turns
@@ -319,22 +343,43 @@ class VoiceCallSession:
             driver_name=self.trip.driver_name if self.trip else "",
         )
 
+    def _explicit_voice_language(self) -> Optional[str]:
+        configured = (self.job.preferred_language or AUTO_LANGUAGE).strip()
+        if configured == AUTO_LANGUAGE:
+            return None
+        return canonical_voice_language(configured) or DEFAULT_VOICE_LANGUAGE
+
+    def _speech_language(self) -> str:
+        # An explicit CSV/API language remains an operator override. In auto mode
+        # the first passenger final transcript selects the language for replies.
+        return self._explicit_voice_language() or self.detected_language or DEFAULT_VOICE_LANGUAGE
+
     def _opening_text(self) -> str:
         operator = self.operator.name if self.operator else "your bus operator"
         route = self.trip.route_name if self.trip else "your recent"
         bus = self.bus.bus_number if self.bus else ""
-        if (self.job.preferred_language or "").startswith("en"):
-            return (
-                f"Namaste {self.job.passenger_name}, this is a short automated feedback call from "
-                f"{operator} for your {route} journey on bus {bus}. How was your overall journey?"
-            )
+        name = self.job.passenger_name
+        lang = self._speech_language().split("-", 1)[0]
+        templates = {
+            "en": "Namaste {name}, this is a short automated feedback call from {operator} for your {route} journey on bus {bus}. How was your overall journey?",
+            "mr": "नमस्कार {name}, {operator} च्या {route} प्रवासासाठी, बस {bus}, हा एक छोटा automated feedback call आहे. तुमचा एकूण प्रवास कसा होता?",
+            "bn": "নমস্কার {name}, {operator}-এর {route} যাত্রার জন্য, বাস {bus}, এটি একটি ছোট automated feedback call। আপনার সামগ্রিক যাত্রা কেমন ছিল?",
+            "gu": "નમસ્તે {name}, {operator} ની {route} મુસાફરી માટે, બસ {bus}, આ એક ટૂંકી automated feedback call છે. તમારી એકંદર મુસાફરી કેવી રહી?",
+            "kn": "ನಮಸ್ತೆ {name}, {operator} ನ {route} ಪ್ರಯಾಣಕ್ಕಾಗಿ, ಬಸ್ {bus}, ಇದು ಒಂದು ಚಿಕ್ಕ automated feedback call. ನಿಮ್ಮ ಒಟ್ಟು ಪ್ರಯಾಣ ಹೇಗಿತ್ತು?",
+            "pa": "ਸਤ ਸ੍ਰੀ ਅਕਾਲ {name}, {operator} ਦੀ {route} ਯਾਤਰਾ ਲਈ, ਬੱਸ {bus}, ਇਹ ਇੱਕ ਛੋਟੀ automated feedback call ਹੈ। ਤੁਹਾਡੀ ਕੁੱਲ ਯਾਤਰਾ ਕਿਵੇਂ ਰਹੀ?",
+            "ta": "வணக்கம் {name}, {operator}-ன் {route} பயணத்திற்காக, பஸ் {bus}, இது ஒரு சிறிய automated feedback அழைப்பு. உங்கள் ஒட்டுமொத்த பயணம் எப்படி இருந்தது?",
+            "te": "నమస్తే {name}, {operator} యొక్క {route} ప్రయాణం కోసం, బస్సు {bus}, ఇది ఒక చిన్న automated feedback call. మీ మొత్తం ప్రయాణం ఎలా ఉంది?",
+        }
+        template = templates.get(lang)
+        if template:
+            return template.format(name=name, operator=operator, route=route, bus=bus)
         return (
-            f"Namaste {self.job.passenger_name}, {operator} ki {route} journey, bus {bus}, "
+            f"Namaste {name}, {operator} ki {route} journey, bus {bus}, "
             "ke liye ye short automated feedback call hai. Aapki overall journey kaisi rahi?"
         )
 
     def _closing_text(self) -> str:
-        lang = (self.job.preferred_language or "hi").split("-")[0]
+        lang = self._speech_language().split("-", 1)[0]
         return CLOSING_LINES.get(lang, CLOSING_LINES["hi"])
 
     async def _speak_opening(self):
@@ -346,7 +391,7 @@ class VoiceCallSession:
 
     async def _speak_text(self, text: str, generation: int) -> bool:
         """Synthesize text and push frames through the pacer. Returns False if interrupted."""
-        tts = self.tts_factory(language=self.job.preferred_language)
+        tts = self.tts_factory(language=self._speech_language())
         try:
             await tts.connect()
         except Exception as e:

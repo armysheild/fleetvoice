@@ -108,6 +108,76 @@ async def test_csv_naive_timestamps_are_india_local():
     assert parsed.utcoffset() == ZoneInfo("Asia/Kolkata").utcoffset(parsed.replace(tzinfo=None))
 
 
+async def test_csv_datetime_formats_and_date_only_rejection():
+    from fastapi import HTTPException
+    from app.api.manifests import _parse_dt
+
+    indian = _parse_dt("10/06/2025 02:30 PM")
+    assert (indian.hour, indian.minute, indian.utcoffset()) == (14, 30, timedelta(hours=5, minutes=30))
+    zoned = _parse_dt("2025-06-10T14:00:00+05:30")
+    assert zoned.astimezone(timezone.utc) == datetime(2025, 6, 10, 8, 30, tzinfo=timezone.utc)
+    fractional = _parse_dt("2025-06-10T14:00:00.250Z")
+    assert fractional.microsecond == 250000
+
+    for raw in ("2025-06-10", "32/06/2025 14:00", "10 June 2025 2pm"):
+        try:
+            _parse_dt(raw)
+            raise AssertionError(f"date-only/invalid timestamp accepted: {raw}")
+        except HTTPException as exc:
+            assert exc.status_code == 422
+
+
+async def test_csv_incomplete_passenger_row_is_rejected_not_skipped():
+    async with client() as c:
+        data = await signup(c, "csvblank@fleet.in")
+        token = data["token"]
+        csv_body = (
+            "bus_number,route_name,driver_name,scheduled_arrival,actual_arrival,passenger_name,passenger_phone\n"
+            "MH-01-AA-0001,A to B,Driver,2025-06-10 14:00:00,2025-06-10 14:10:00,Valid Passenger,9876543210\n"
+            "MH-01-AA-0001,A to B,Driver,2025-06-10 14:00:00,2025-06-10 14:10:00,Missing Phone,\n"
+        )
+        resp = await c.post("/api/v1/manifests/upload-csv",
+                            files={"file": ("manifest.csv", csv_body, "text/csv")}, headers=auth(token))
+        assert resp.status_code == 422, resp.text
+        assert "row 3 missing values" in resp.json()["detail"]
+    async with SessionLocal() as db:
+        jobs = (await db.execute(select(CallJob))).scalars().all()
+        assert jobs == []
+
+
+async def test_csv_conflicting_repeated_trip_datetime_is_rejected():
+    async with client() as c:
+        data = await signup(c, "csvconflict@fleet.in")
+        token = data["token"]
+        csv_body = (
+            "bus_number,route_name,driver_name,external_trip_code,scheduled_arrival,actual_arrival,passenger_name,passenger_phone\n"
+            "MH-01-AA-0001,A to B,Driver,T1,2025-06-10 14:00:00,2025-06-10 14:10:00,P1,9876543210\n"
+            "MH-01-AA-0001,A to B,Driver,T1,2025-06-10 14:00:00,2025-06-10 14:20:00,P2,9876543211\n"
+        )
+        resp = await c.post("/api/v1/manifests/upload-csv",
+                            files={"file": ("manifest.csv", csv_body, "text/csv")}, headers=auth(token))
+        assert resp.status_code == 422, resp.text
+        assert "actual_arrival" in resp.json()["detail"]
+
+
+async def test_csv_blank_language_defaults_to_auto_and_explicit_value_is_override():
+    async with client() as c:
+        data = await signup(c, "csvlang@fleet.in")
+        token = data["token"]
+        csv_body = (
+            "bus_number,route_name,driver_name,external_trip_code,scheduled_arrival,actual_arrival,passenger_name,passenger_phone,preferred_language\n"
+            "MH-01-AA-0001,A to B,Driver,T1,2025-06-10 14:00:00,2025-06-10 14:10:00,Auto Passenger,9876543210,\n"
+            "MH-01-AA-0001,A to B,Driver,T1,2025-06-10 14:00:00,2025-06-10 14:10:00,Marathi Passenger,9876543211,mr-IN\n"
+        )
+        resp = await c.post("/api/v1/manifests/upload-csv",
+                            files={"file": ("manifest.csv", csv_body, "text/csv")}, headers=auth(token))
+        assert resp.status_code == 200, resp.text
+    async with SessionLocal() as db:
+        jobs = (await db.execute(select(CallJob).where(CallJob.passenger_phone.in_(["+919876543210", "+919876543211"])))).scalars().all()
+        by_phone = {job.passenger_phone: job.preferred_language for job in jobs}
+        assert by_phone == {"+919876543210": "auto", "+919876543211": "mr-IN"}
+
+
 async def test_short_connected_hangup_retries_instead_of_terminal_short_drop():
     job_id, _ = await seed_job(connected_seconds=3)
     async with client() as c:

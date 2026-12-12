@@ -6,10 +6,10 @@ import EmptyState from "@/components/EmptyState";
 import LoadingState from "@/components/LoadingState";
 import { apiGet, apiUpload, CallJobOut } from "@/lib/api";
 
-const SAMPLE_CSV = `bus_number,route_name,driver_name,conductor_name,external_trip_code,scheduled_arrival,actual_arrival,passenger_name,passenger_phone,seat_number,preferred_language
-MH-20-BL-4512,Aurangabad to Pune,Ramesh Pawar,Suresh Mane,TRP-2001,2025-06-10T14:00:00+05:30,2025-06-10T14:25:00+05:30,Aarav Deshmukh,9876543210,L5,hi-IN
-MH-20-BL-4512,Aurangabad to Pune,Ramesh Pawar,Suresh Mane,TRP-2001,2025-06-10T14:00:00+05:30,2025-06-10T14:25:00+05:30,Priya Kulkarni,9823456712,U8,mr-IN
-MH-20-BL-4512,Aurangabad to Pune,Ramesh Pawar,Suresh Mane,TRP-2001,2025-06-10T14:00:00+05:30,2025-06-10T14:25:00+05:30,Rohit Patil,9890123456,L12,hi-IN`;
+const SAMPLE_CSV = `bus_number,route_name,driver_name,conductor_name,external_trip_code,scheduled_arrival,actual_arrival,passenger_name,passenger_phone,seat_number
+MH-20-BL-4512,Aurangabad to Pune,Ramesh Pawar,Suresh Mane,TRP-2001,2025-06-10T14:00:00+05:30,2025-06-10T14:25:00+05:30,Aarav Deshmukh,9876543210,L5
+MH-20-BL-4512,Aurangabad to Pune,Ramesh Pawar,Suresh Mane,TRP-2001,2025-06-10T14:00:00+05:30,2025-06-10T14:25:00+05:30,Priya Kulkarni,9823456712,U8
+MH-20-BL-4512,Aurangabad to Pune,Ramesh Pawar,Suresh Mane,TRP-2001,2025-06-10T14:00:00+05:30,2025-06-10T14:25:00+05:30,Rohit Patil,9890123456,L12`;
 
 const STATUS_COLORS: Record<string, string> = {
   QUEUED: "border-amber-400/25 bg-amber-400/10 text-amber-700",
@@ -83,7 +83,7 @@ export default function CampaignsPage() {
         <section className="panel overflow-hidden">
           <div className="border-b border-slate-200/80 px-5 py-4">
             <h2 className="panel-title">Manifest ingestion</h2>
-            <p className="panel-caption">CSV trips become scheduled passenger jobs 45 minutes after actual arrival.</p>
+            <p className="panel-caption">CSV trips become scheduled passenger jobs 45 minutes after actual arrival. Use YYYY-MM-DD HH:MM or DD/MM/YYYY HH:MM — never date-only.</p>
           </div>
           <div className="panel-inner">
             <div
@@ -108,7 +108,7 @@ export default function CampaignsPage() {
             </div>
             <div className="mt-4 flex flex-wrap items-center gap-3">
               <button onClick={downloadSample} className="ghost-button">download csv template</button>
-              <span className="mono text-[10px] uppercase tracking-[0.08em] text-slate-600">hindi · marathi · english</span>
+              <span className="mono text-[10px] uppercase tracking-[0.08em] text-slate-600">automatic passenger language detection</span>
             </div>
             {uploadState.kind !== "idle" && (
               <div className={`mt-4 rounded-xl border px-4 py-3 text-sm ${uploadState.kind === "ok" ? "border-emerald-400/25 bg-emerald-400/10 text-emerald-700" : "border-red-400/25 bg-red-400/10 text-red-700"}`}>

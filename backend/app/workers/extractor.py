@@ -32,7 +32,7 @@ log = logging.getLogger(__name__)
 URGENT_TAGS = {"LOST_LUGGAGE", "RASH_DRIVING"}
 
 EXTRACTION_PROMPT = """You are analyzing a post-journey feedback call transcript for an Indian intercity bus operator.
-The transcript is between an AI feedback agent and a passenger, in Hindi/Marathi/English/Hinglish.
+The transcript is between an AI feedback agent and a passenger in one or more Indian languages, possibly code-mixed with English.
 
 Extract structured feedback. Rating guidance:
 - 5: excellent/bahut accha/bahut badhiya, no complaints
@@ -43,7 +43,7 @@ Extract structured feedback. Rating guidance:
 
 Set urgent_escalation=true if: lost luggage, rash/dangerous driving, any safety threat, harassment, or rating is 1.
 issue_tags must come only from the allowed enum. Use NONE only if the passenger raised no issues.
-detected_language must be a BCP-47 Indian locale such as hi-IN, mr-IN, or en-IN; use hi-IN for Hindi/Hinglish and mr-IN for Marathi mixed with Hindi or English.
+detected_language must be the passenger's actual BCP-47 Indian locale (for example hi-IN, mr-IN, en-IN, ta-IN, te-IN, bn-IN, gu-IN, kn-IN, or pa-IN); use hi-IN for Hindi/Hinglish.
 Telephony STT can confuse "rash driving" with the phonetically similar nonstandard phrase "rest driving"; when the passenger is describing unsafe driving, treat either phrase as RASH_DRIVING.
 
 Calibration examples:

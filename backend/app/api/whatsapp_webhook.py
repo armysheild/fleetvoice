@@ -82,7 +82,7 @@ async def _record_positive_review(db: AsyncSession, job: CallJob, rating: int):
         sentiment=Sentiment.POSITIVE,
         issue_tags=["NONE"],
         urgent_escalation=False,
-        detected_language=job.preferred_language,
+        detected_language=job.preferred_language if job.preferred_language != "auto" else "hi-IN",
         transcript=[{
             "speaker": "passenger",
             "text": f"WhatsApp feedback rating: {rating}/5",

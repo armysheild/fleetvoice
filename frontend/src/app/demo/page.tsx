@@ -67,13 +67,15 @@ export default function DemoPage() {
   const [callState, setCallState] = useState<CallState>("idle");
   const [turns, setTurns] = useState<Turn[]>([]);
   const [interim, setInterim] = useState("");
-  const [language, setLanguage] = useState("hi-IN");
+  const [language, setLanguage] = useState("auto");
+  const [detectedLanguage, setDetectedLanguage] = useState("");
   const [engine, setEngine] = useState("");
   const [error, setError] = useState("");
 
   const turnsRef = useRef<Turn[]>([]);
   const activeRef = useRef(false);
   const stopListeningRef = useRef<(() => void) | null>(null);
+  const detectedLanguageRef = useRef("");
 
   useEffect(() => {
     turnsRef.current = turns;
@@ -86,31 +88,36 @@ export default function DemoPage() {
     window.speechSynthesis?.getVoices();
   }, []);
 
+  const currentSpeechLanguage = useCallback(() => {
+    return language === "auto" ? (detectedLanguageRef.current || "hi-IN") : language;
+  }, [language]);
+
   const pickVoice = useCallback((): SpeechSynthesisVoice | null => {
     const voices = window.speechSynthesis.getVoices();
-    const langPrefix = language.split("-")[0];
+    const speechLanguage = currentSpeechLanguage();
+    const langPrefix = speechLanguage.split("-")[0];
     return (
-      voices.find((v) => v.lang === language) ||
+      voices.find((v) => v.lang === speechLanguage) ||
       voices.find((v) => v.lang.startsWith(langPrefix)) ||
       voices.find((v) => v.lang.startsWith("hi")) ||
       voices.find((v) => v.lang.startsWith("en")) ||
       null
     );
-  }, [language]);
+  }, [currentSpeechLanguage]);
 
   const speak = useCallback((text: string): Promise<void> => {
     return new Promise((resolve) => {
       const utter = new SpeechSynthesisUtterance(text);
       const voice = pickVoice();
       if (voice) utter.voice = voice;
-      utter.lang = language;
+      utter.lang = currentSpeechLanguage();
       utter.rate = 1.0;
       utter.onend = () => resolve();
       utter.onerror = () => resolve();
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(utter);
     });
-  }, [language, pickVoice]);
+  }, [currentSpeechLanguage, pickVoice]);
 
   const listenWithSarvam = useCallback(async (): Promise<ListenResult> => {
     if (!getToken()) {
@@ -210,6 +217,11 @@ export default function DemoPage() {
               partialText = transcript;
               setInterim(transcript);
             } else if (message.type === "transcript.final") {
+              const detected = message.data?.language_code || "";
+              if (detected) {
+                detectedLanguageRef.current = detected;
+                setDetectedLanguage(detected);
+              }
               if (transcript) finalText = `${finalText} ${transcript}`.trim();
               finish({ text: (finalText || partialText).trim() });
             } else if (message.type === "error") {
@@ -266,9 +278,9 @@ export default function DemoPage() {
       }
       if (heard.error) setError(heard.error);
       if (!heard.text) {
-        agentText = language === "hi-IN"
-          ? "Kya aap sun sakte hain? Please tell me about your journey experience."
-          : "I couldn't hear you — could you tell me how your journey was?";
+        agentText = currentSpeechLanguage().startsWith("en")
+          ? "I couldn't hear you — could you tell me how your journey was?"
+          : "Kya aap sun sakte hain? Please tell me about your journey experience.";
         continue;
       }
       setError("");
@@ -281,7 +293,7 @@ export default function DemoPage() {
       try {
         const resp = await apiPost<{ reply: string; engine: string }>("/api/v1/demo/chat", {
           passenger_name: GREETING_NAME,
-          language,
+          language: language === "auto" ? (detectedLanguageRef.current || "hi-IN") : language,
           conversation: [...turnsRef.current, passengerTurn],
         });
         reply = resp.reply;
@@ -302,11 +314,13 @@ export default function DemoPage() {
         return;
       }
     }
-  }, [language, listenWithSarvam, speak]);
+  }, [language, listenWithSarvam, speak, currentSpeechLanguage]);
 
   async function startCall() {
     setError("");
     setTurns([]);
+    setDetectedLanguage("");
+    detectedLanguageRef.current = "";
     try {
       const probe = await navigator.mediaDevices.getUserMedia({ audio: true });
       probe.getTracks().forEach((track) => track.stop());
@@ -353,7 +367,7 @@ export default function DemoPage() {
         <div className="metric-card min-w-40">
           <div className="metric-label">engine state</div>
           <div className={`mt-3 text-xl font-bold tracking-tight ${active ? "text-blue-700" : "text-emerald-700"}`}>{active ? "active" : "ready"}</div>
-          <div className="metric-sub">{language} · sarvam realtime</div>
+          <div className="metric-sub">{language === "auto" ? `auto${detectedLanguage ? `: ${detectedLanguage}` : ""}` : language} · sarvam realtime</div>
         </div>
       </header>
 
@@ -379,6 +393,7 @@ export default function DemoPage() {
               {callState === "idle" || callState === "ended" ? (
                 <>
                   <select value={language} onChange={(e) => setLanguage(e.target.value)} className="form-select w-44">
+                    <option value="auto">Auto detect</option>
                     <option value="hi-IN">Hindi (hi-IN)</option>
                     <option value="mr-IN">Marathi (mr-IN)</option>
                     <option value="en-IN">English (en-IN)</option>
@@ -412,7 +427,7 @@ export default function DemoPage() {
               <div className="flex h-full flex-col items-center justify-center text-center">
                 <div className="empty-wave scale-90" aria-hidden="true"><span /><span /><span /><span /><span /></div>
                 <div className="mono rounded-full border border-slate-200 px-3 py-1 text-[9px] uppercase tracking-[0.12em] text-slate-500">waiting for session</div>
-                <p className="mt-4 max-w-sm text-sm leading-relaxed text-slate-500">Start the demo and speak naturally in Hindi, Marathi, English or Hinglish. This transcript will become a live voice conversation.</p>
+                <p className="mt-4 max-w-sm text-sm leading-relaxed text-slate-500">Start the demo and speak naturally in your preferred Indian language or Hinglish. This transcript will become a live voice conversation.</p>
               </div>
             )}
             {turns.map((t, i) => (

@@ -133,9 +133,9 @@ async def demo_stt_ws(websocket: WebSocket):
     if not user:
         await websocket.close(code=4401)
         return
-    language = websocket.query_params.get("language", "hi-IN")
-    if not re.fullmatch(r"[a-z]{2}-IN", language):
-        language = "hi-IN"
+    language = websocket.query_params.get("language", "auto")
+    if language != "auto" and not re.fullmatch(r"[a-z]{2}-IN", language):
+        language = "auto"
 
     await websocket.accept()
     if not settings.sarvam_api_key:

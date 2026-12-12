@@ -5,13 +5,13 @@ const flow = [
   {
     id: "manifest.csv",
     title: "Manifest becomes a campaign",
-    text: "Upload buses, routes, drivers, passenger languages and actual arrival times. Duplicates are blocked before anyone is called.",
+    text: "Upload buses, routes, drivers, passenger contacts and actual arrival times. Duplicates are blocked before anyone is called.",
     meta: "csv · dedupe · arrival +45m",
   },
   {
     id: "voice.stream",
     title: "A natural call starts",
-    text: "Plivo connects the passenger while Saaras transcribes realtime speech and Bulbul replies in Hindi, Marathi, English or Hinglish.",
+    text: "Plivo connects the passenger while Saaras automatically detects the spoken language and Bulbul replies naturally in major Indian languages.",
     meta: "barge-in · stereo recording",
   },
   {
@@ -49,7 +49,7 @@ export default function LandingPage() {
     <main className="landing-shell">
       <div className="announcement-bar">
         <span>new</span>
-        <p>Realtime Hindi, Marathi and Hinglish feedback agents for Indian intercity fleets</p>
+        <p>Realtime auto-language feedback agents for Indian intercity fleets</p>
         <Link href="/demo">try live voice demo →</Link>
       </div>
 

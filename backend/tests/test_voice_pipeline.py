@@ -357,6 +357,25 @@ async def test_closing_deadline_and_localized_closing(monkeypatch):
     assert "Thank you" in session._closing_text()
 
 
+async def test_auto_language_detection_controls_reply_and_closing_language():
+    from types import SimpleNamespace
+    from app.voice.plivo_ws import VoiceCallSession
+
+    session = VoiceCallSession(None, "job")
+    session.job = SimpleNamespace(preferred_language="auto")
+    assert session._speech_language() == "hi-IN"  # safe Hinglish/Hindi opening fallback
+    session.detected_language = "mr-IN"
+    assert session._speech_language() == "mr-IN"
+    assert "तुमचा अभिप्राय" in session._closing_text()
+
+    session.detected_language = "ta-IN"
+    assert session._speech_language() == "ta-IN"
+    assert "நன்றி" in session._closing_text()
+
+    session.job = SimpleNamespace(preferred_language="en-IN")
+    assert session._speech_language() == "en-IN"  # explicit CSV/API override wins
+
+
 async def test_force_goodbye_cancels_active_response():
     from app.voice.plivo_ws import VoiceCallSession
 
@@ -460,3 +479,23 @@ def test_sarvam_stt_url_includes_safety_keyterms():
     keyterms = json.loads(params["keyterms"][0])
     assert "rash driving" in keyterms
     assert "रैश ड्राइविंग" in keyterms
+
+
+def test_sarvam_stt_auto_language_url_and_detected_language_normalization():
+    from urllib.parse import parse_qs, urlparse
+
+    from app.voice.sarvam_client import SarvamSTTClient
+
+    client = SarvamSTTClient(url="wss://stt.example/ws", api_key="", language="auto")
+    params = parse_qs(urlparse(client.url).query)
+    assert params["language_code"] == ["auto"]
+    normalized = client._normalize({"event": "transcript.final", "text": "बस उशिरा आली", "language": "mr-IN"})
+    assert normalized["data"]["language_code"] == "mr-IN"
+
+
+def test_sarvam_tts_has_language_specific_voices():
+    from app.voice.sarvam_client import SarvamTTSClient
+
+    assert SarvamTTSClient(language="mr-IN", api_key="").speaker == "ishita_mr_conversational"
+    assert SarvamTTSClient(language="ta-IN", api_key="").speaker == "gokul_ta_narration"
+    assert SarvamTTSClient(language="te-IN", api_key="").speaker == "kavitha_te_conversation"

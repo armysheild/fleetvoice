@@ -10,7 +10,7 @@ class PassengerIn(BaseModel):
     passenger_name: str = Field(min_length=1, max_length=200)
     passenger_phone: str = Field(min_length=8, max_length=20)
     seat_number: Optional[str] = Field(default=None, max_length=10)
-    preferred_language: str = Field(default="hi-IN", pattern=r"^[a-z]{2,3}-[A-Z]{2}$", max_length=10)
+    preferred_language: str = Field(default="auto", pattern=r"^(auto|[a-z]{2,3}-[A-Z]{2})$", max_length=10)
 
     @field_validator("passenger_phone")
     @classmethod

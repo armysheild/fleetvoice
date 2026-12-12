@@ -181,7 +181,7 @@ class CallJob(Base):
     passenger_name: Mapped[str] = mapped_column(sa.String(200), nullable=False)
     passenger_phone: Mapped[str] = mapped_column(sa.String(20), nullable=False)
     seat_number: Mapped[str | None] = mapped_column(sa.String(10), nullable=True)
-    preferred_language: Mapped[str] = mapped_column(sa.String(10), default="hi-IN")
+    preferred_language: Mapped[str] = mapped_column(sa.String(10), default="auto")
     trigger_reason: Mapped[TriggerReason] = mapped_column(StrEnum(TriggerReason), default=TriggerReason.STANDARD_POST_TRIP)
     scheduled_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), index=True)
     status: Mapped[CallStatus] = mapped_column(StrEnum(CallStatus), default=CallStatus.QUEUED, index=True)

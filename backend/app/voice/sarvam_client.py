@@ -71,8 +71,9 @@ class SarvamSTTClient:
         if event in ("vad.speech_start", "vad.speech_end"):
             return {"type": event}
         if event == "transcript.final":
+            detected = msg.get("language") or msg.get("language_code") or ""
             return {"type": "transcript.final",
-                    "data": {"transcript": msg.get("text", ""), "language_code": msg.get("language", "")}}
+                    "data": {"transcript": msg.get("text", ""), "language_code": detected}}
         if event == "transcript.partial":
             return {"type": "transcript.partial", "data": {"transcript": msg.get("text", "")}}
         if event == "error":
@@ -143,6 +144,12 @@ class SarvamTTSClient:
         "hi": "kavya_hi_conversational",
         "mr": "ishita_mr_conversational",
         "en": "ishita_en_customer",
+        "bn": "roopa_bn_conversational",
+        "gu": "pooja_gu_conversational",
+        "kn": "chaitra_kn_conversation",
+        "pa": "anand_pa_conversation",
+        "ta": "gokul_ta_narration",
+        "te": "kavitha_te_conversation",
     }
     DEFAULT_SPEAKER = "kavya_hi_conversational"
 

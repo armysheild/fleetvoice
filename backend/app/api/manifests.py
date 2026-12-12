@@ -1,7 +1,8 @@
 import csv
 import io
 import logging
-from datetime import datetime
+import re
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from pydantic import ValidationError
@@ -180,24 +181,47 @@ async def ingest_json(payload: ManifestIngest,
 
 
 def _parse_dt(raw: str) -> datetime:
-    raw = (raw or "").strip()
-    for fmt in ("%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S%z", "%Y-%m-%d %H:%M:%S"):
+    """Parse operational datetimes; naive values are India-local, never UTC.
+
+    Date-only values are deliberately rejected: a trip arrival without a time
+    would otherwise become midnight and schedule calls at the wrong time.
+    """
+    raw = " ".join((raw or "").strip().split())
+    formats = (
+        "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M%z",
+        "%Y-%m-%d %H:%M:%S%z", "%Y-%m-%d %H:%M%z",
+        "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M",
+        "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M",
+        "%d-%m-%Y %H:%M:%S", "%d-%m-%Y %H:%M",
+        "%d/%m/%Y %I:%M:%S %p", "%d/%m/%Y %I:%M %p",
+        "%d-%m-%Y %I:%M:%S %p", "%d-%m-%Y %I:%M %p",
+    )
+    dt = None
+    for fmt in formats:
         try:
             dt = datetime.strptime(raw, fmt)
-            if dt.tzinfo is None:
-                # Fleet manifests are operational India-local times unless they
-                # explicitly carry an offset.
-                dt = dt.replace(tzinfo=IST)
-            return dt
+            break
         except ValueError:
             continue
-    try:
-        dt = datetime.fromisoformat(raw)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=IST)
-        return dt
-    except ValueError:
-        raise HTTPException(422, f"unparseable timestamp: {raw!r}")
+    if dt is None:
+        # Keep ISO fractional seconds and timezone offsets working, but do not
+        # allow fromisoformat's date-only shorthand.
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}[T ]\d{1,2}:\d{2}.*", raw):
+            try:
+                dt = datetime.fromisoformat(raw)
+            except ValueError:
+                pass
+    if dt is None:
+        raise HTTPException(
+            422,
+            f"unparseable timestamp {raw!r}; use YYYY-MM-DD HH:MM or DD/MM/YYYY HH:MM with an optional timezone",
+        )
+    if dt.tzinfo is None:
+        # Fleet manifests are operational India-local times unless they
+        # explicitly carry an offset.
+        dt = dt.replace(tzinfo=IST)
+    return dt
 
 
 def _clean_row(row: dict) -> dict:
@@ -242,22 +266,58 @@ async def upload_csv(file: UploadFile,
     from ..schemas import PassengerIn
     groups: dict[tuple, list] = {}
     for row_number, r in enumerate(rows, start=2):
-        if not (r.get("passenger_name") and r.get("passenger_phone")):
-            continue
+        if not any(r.values()):
+            continue  # tolerate accidental fully blank spreadsheet rows
         missing_values = sorted(k for k in required if not r.get(k))
         if missing_values:
             raise HTTPException(422, f"row {row_number} missing values: {missing_values}")
+        try:
+            scheduled_arrival = _parse_dt(r["scheduled_arrival"])
+            actual_arrival = _parse_dt(r["actual_arrival"])
+        except HTTPException as exc:
+            raise HTTPException(422, f"row {row_number}: {exc.detail}") from exc
         bus = r["bus_number"].strip()
         code = (r.get("external_trip_code") or "").strip()
-        key = (bus, code) if code else (bus, r["route_name"].strip(), r["scheduled_arrival"].strip())
-        groups.setdefault(key, []).append((row_number, r))
+        arrival_key = scheduled_arrival.astimezone(timezone.utc).isoformat()
+        key = (bus, code) if code else (bus, r["route_name"].strip(), arrival_key)
+        groups.setdefault(key, []).append((row_number, r, scheduled_arrival, actual_arrival))
 
     if not groups:
         raise HTTPException(422, "CSV has no valid passenger rows")
 
     payloads = []
     for group_rows in groups.values():
-        first = group_rows[0][1]
+        first_row_number, first, first_scheduled, first_actual = group_rows[0]
+        canonical = {
+            field: (first.get(field) or "").strip()
+            for field in ("bus_number", "route_name", "driver_name", "conductor_name", "external_trip_code")
+        }
+        for row_number, r, scheduled_arrival, actual_arrival in group_rows[1:]:
+            mismatches = [
+                field for field, expected in canonical.items()
+                if (r.get(field) or "").strip() != expected
+            ]
+            if scheduled_arrival != first_scheduled:
+                mismatches.append("scheduled_arrival")
+            if actual_arrival != first_actual:
+                mismatches.append("actual_arrival")
+            if mismatches:
+                raise HTTPException(
+                    422,
+                    f"row {row_number} conflicts with row {first_row_number} in the same trip; inconsistent fields: {sorted(set(mismatches))}",
+                )
+
+        passengers = []
+        for row_number, r, _, _ in group_rows:
+            try:
+                passengers.append(PassengerIn(
+                    passenger_name=r["passenger_name"].strip(),
+                    passenger_phone=r["passenger_phone"].strip(),
+                    seat_number=(r.get("seat_number") or "").strip() or None,
+                    preferred_language=(r.get("preferred_language") or "auto").strip() or "auto",
+                ))
+            except ValidationError as e:
+                raise HTTPException(422, f"invalid CSV data near row {row_number}: {e.errors()[0].get('msg')}") from e
         try:
             payload = ManifestIngest(
                 bus_number=first["bus_number"].strip(),
@@ -265,21 +325,12 @@ async def upload_csv(file: UploadFile,
                 driver_name=first["driver_name"].strip(),
                 conductor_name=(first.get("conductor_name") or "").strip() or None,
                 external_trip_code=(first.get("external_trip_code") or "").strip(),
-                scheduled_arrival=_parse_dt(first["scheduled_arrival"]),
-                actual_arrival=_parse_dt(first["actual_arrival"]),
-                passengers=[
-                    PassengerIn(
-                        passenger_name=r["passenger_name"].strip(),
-                        passenger_phone=r["passenger_phone"].strip(),
-                        seat_number=(r.get("seat_number") or "").strip() or None,
-                        preferred_language=(r.get("preferred_language") or "hi-IN").strip() or "hi-IN",
-                    )
-                    for _, r in group_rows
-                ],
+                scheduled_arrival=first_scheduled,
+                actual_arrival=first_actual,
+                passengers=passengers,
             )
         except ValidationError as e:
-            row_number = group_rows[0][0]
-            raise HTTPException(422, f"invalid CSV data near row {row_number}: {e.errors()[0].get('msg')}")
+            raise HTTPException(422, f"invalid CSV data near row {first_row_number}: {e.errors()[0].get('msg')}") from e
         payloads.append(payload)
 
     results = []
