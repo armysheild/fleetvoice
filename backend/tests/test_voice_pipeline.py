@@ -87,9 +87,9 @@ def anyio_backend():
     return "asyncio"
 
 
-async def _seed_call_job():
+async def _seed_call_job(slug_suffix=""):
     async with SessionLocal() as db:
-        op = Operator(name="Humsafar Travels", slug="humsafar-travels",
+        op = Operator(name="Humsafar Travels", slug=f"humsafar-travels{slug_suffix}",
                       routing_mode=RoutingMode.ALL_VOICE, caller_id_pool=["+911111111111"])
         db.add(op)
         await db.flush()
@@ -506,3 +506,71 @@ def test_sarvam_tts_has_language_specific_voices():
     assert SarvamTTSClient(language="mr-IN", api_key="").speaker == "ishita_mr_conversational"
     assert SarvamTTSClient(language="ta-IN", api_key="").speaker == "gokul_ta_narration"
     assert SarvamTTSClient(language="te-IN", api_key="").speaker == "kavitha_te_conversation"
+
+
+async def test_voice_pipeline_handles_ten_concurrent_streams(monkeypatch, tmp_path):
+    """Concurrency smoke test at the production-safe cap of ten active calls."""
+    monkeypatch.setattr(settings, "sarvam_stt_ws_url", f"ws://127.0.0.1:{STT_PORT}/stt")
+    monkeypatch.setattr(settings, "sarvam_tts_ws_url", f"ws://127.0.0.1:{TTS_PORT}/tts")
+    monkeypatch.setattr(settings, "local_storage_dir", str(tmp_path))
+    global tts_connection_count
+    tts_connection_count = 0
+
+    import app.workers.extractor as ex
+    async def fake_run_extraction(call_job_id, client_factory=None):
+        return True
+    monkeypatch.setattr(ex, "run_extraction", fake_run_extraction)
+
+    stt_server = await websockets.serve(mock_stt_handler, "127.0.0.1", STT_PORT)
+    tts_server = await websockets.serve(mock_tts_handler, "127.0.0.1", TTS_PORT)
+    from app.main import app
+    config = uvicorn.Config(app, host="127.0.0.1", port=APP_PORT, log_level="error")
+    server = uvicorn.Server(config)
+    app_task = asyncio.create_task(server.serve())
+    for _ in range(100):
+        if server.started:
+            break
+        await asyncio.sleep(0.05)
+    assert server.started
+
+    sockets = []
+    try:
+        job_ids = [await _seed_call_job(f"-load-{i}") for i in range(10)]
+        for job_id in job_ids:
+            ws = await websockets.connect(f"ws://127.0.0.1:{APP_PORT}/ws/call/{job_id}")
+            sockets.append(ws)
+            await ws.send(json.dumps({
+                "event": "start",
+                "start": {"streamId": f"stream-{job_id}", "callId": f"call-{job_id}", "mediaFormat": {"encoding": "audio/x-l16", "sampleRate": 8000}},
+            }))
+
+        async def exercise(ws, idx):
+            got_audio = 0
+            linear_frame = base64.b64encode(b"\x01\x00" * 160).decode()
+            end = asyncio.get_event_loop().time() + 3.5
+            while asyncio.get_event_loop().time() < end:
+                await ws.send(json.dumps({"event": "media", "media": {"payload": linear_frame, "track": "inbound"}}))
+                try:
+                    raw = await asyncio.wait_for(ws.recv(), timeout=0.03)
+                    if json.loads(raw).get("event") == "playAudio":
+                        got_audio += 1
+                except asyncio.TimeoutError:
+                    pass
+                await asyncio.sleep(0.02)
+            await ws.send(json.dumps({"event": "stop"}))
+            return got_audio
+
+        counts = await asyncio.gather(*(exercise(ws, i) for i, ws in enumerate(sockets)))
+        assert min(counts) > 3, f"weak concurrent playback counts: {counts}"
+        assert tts_connection_count == 10
+        await asyncio.sleep(0.5)
+    finally:
+        for ws in sockets:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+        server.should_exit = True
+        await app_task
+        stt_server.close()
+        tts_server.close()
