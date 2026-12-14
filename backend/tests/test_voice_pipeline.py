@@ -31,6 +31,7 @@ APP_PORT = 18773
 # test-controlled outbox: events the mock STT server forwards to the session
 stt_outbox: asyncio.Queue = asyncio.Queue()
 tts_received_texts: list[str] = []
+tts_connection_count = 0
 
 
 async def mock_stt_handler(ws):
@@ -53,6 +54,8 @@ async def mock_stt_handler(ws):
 
 async def mock_tts_handler(ws):
     """Mock Sarvam TTS: for each text, emit small pcm16 audio chunks, audio.end on flush."""
+    global tts_connection_count
+    tts_connection_count += 1
     try:
         async for raw in ws:
             msg = json.loads(raw)
@@ -110,6 +113,8 @@ async def test_full_voice_pipeline(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "sarvam_stt_ws_url", f"ws://127.0.0.1:{STT_PORT}/stt")
     monkeypatch.setattr(settings, "sarvam_tts_ws_url", f"ws://127.0.0.1:{TTS_PORT}/tts")
     monkeypatch.setattr(settings, "local_storage_dir", str(tmp_path))
+    global tts_connection_count
+    tts_connection_count = 0
 
     import app.voice.plivo_ws as pw
     monkeypatch.setattr(pw, "sentence_chunks", fake_sentence_chunks)
@@ -191,6 +196,8 @@ async def test_full_voice_pipeline(monkeypatch, tmp_path):
             # both fake-Sarvam sentences were synthesized as separate chunks
             assert "Sunke bahut accha laga ki safar acha raha." in tts_received_texts
             assert "Kya AC cooling aur cleanliness bhi theek thi?" in tts_received_texts
+            # Scale safeguard: all opening/response utterances reuse one per-call TTS socket.
+            assert tts_connection_count == 1
 
             # 3) barge-in: passenger interrupts -> instant clearAudio to Plivo
             await stt_outbox.put({"event": "vad.speech_start"})

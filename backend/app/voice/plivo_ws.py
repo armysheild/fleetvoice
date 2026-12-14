@@ -141,6 +141,9 @@ class VoiceCallSession:
         self.recorder = StereoRecorder()
         self.pacer: Optional[OutboundPacer] = None
         self.stt: Optional[SarvamSTTClient] = None
+        self._tts = None
+        self._tts_language: Optional[str] = None
+        self._tts_lock = asyncio.Lock()
 
         self._response_task: Optional[asyncio.Task] = None
         self._debounce_task: Optional[asyncio.Task] = None
@@ -389,31 +392,61 @@ class VoiceCallSession:
         await self._speak_text(opening, self.generation)
         self.transcript.append({"speaker": "agent", "text": opening, "timestamp_ms": self._elapsed_ms()})
 
-    async def _speak_text(self, text: str, generation: int) -> bool:
-        """Synthesize text and push frames through the pacer. Returns False if interrupted."""
-        tts = self.tts_factory(language=self._speech_language())
-        try:
-            await tts.connect()
-        except Exception as e:
-            log.error("TTS connect failed: %s", e)
-            return False
+    async def _close_tts(self):
+        if self._tts:
+            try:
+                await self._tts.close()
+            except Exception:
+                pass
+        self._tts = None
+        self._tts_language = None
 
+    async def _get_tts(self, language: str):
+        if self._tts is not None and self._tts_language == language:
+            return self._tts
+        await self._close_tts()
+        tts = self.tts_factory(language=language)
+        await tts.connect()
+        self._tts = tts
+        self._tts_language = language
+        return tts
+
+    async def _speak_text(self, text: str, generation: int) -> bool:
+        """Synthesize text and push frames through the pacer. Returns False if interrupted.
+
+        Bulbul WebSockets are explicitly designed for many conversions on one
+        connection. Reusing the per-call socket avoids opening several TTS
+        connections for every passenger turn, which is essential at fleet scale.
+        """
         async def one_sentence():
             yield text
 
-        try:
-            async for pcm_chunk in tts.synthesize_stream(one_sentence()):
-                if generation != self.generation or self._stopped.is_set():
-                    return False
-                await self.pacer.push(pcm_chunk)
-            return True
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            log.error("TTS stream error: %s", e)
-            return False
-        finally:
-            await tts.close()
+        async with self._tts_lock:
+            if generation != self.generation or self._stopped.is_set():
+                return False
+            try:
+                tts = await self._get_tts(self._speech_language())
+            except Exception as e:
+                log.error("TTS connect failed: %s", e)
+                return False
+
+            try:
+                async for pcm_chunk in tts.synthesize_stream(one_sentence()):
+                    if generation != self.generation or self._stopped.is_set():
+                        # Interrupted synthesis may still have audio queued vendor-side.
+                        # Do not reuse that socket for the next utterance or stale
+                        # audio can leak into it; close and reconnect on demand.
+                        await self._close_tts()
+                        return False
+                    await self.pacer.push(pcm_chunk)
+                return True
+            except asyncio.CancelledError:
+                await self._close_tts()
+                raise
+            except Exception as e:
+                log.error("TTS stream error: %s", e)
+                await self._close_tts()
+                return False
 
     async def _debounced_response(self):
         """Wait out the endpointing debounce; cancel if passenger resumes."""
@@ -547,6 +580,7 @@ class VoiceCallSession:
             self._response_task.cancel()
         if self.stt:
             await self.stt.close()
+        await self._close_tts()
         if self.pacer:
             await self.pacer.stop()
         await self.recorder.stop()
