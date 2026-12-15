@@ -271,6 +271,23 @@ async def test_extraction_heuristics():
                          urgent_escalation=False, detected_language="mr-IN", ai_summary="x")
     assert apply_extraction_heuristics(r3).urgent_escalation is False
 
+    # A later explicit driving-positive correction overrides a noisy isolated STT hallucination.
+    transcript = [
+        {"speaker": "passenger", "text": "रश ड्राइविंग।", "timestamp_ms": 32000},
+        {"speaker": "passenger", "text": "नहीं, ड्राइविंग अच्छा था ड्राइवर का।", "timestamp_ms": 45000},
+    ]
+    r4 = ExtractedReview(
+        rating=2, sentiment="URGENT", issue_tags=["RASH_DRIVING", "AC_COOLING"],
+        urgent_escalation=True, detected_language="hi-IN",
+        ai_summary="The passenger explicitly reported rash driving. Cooling flow was inadequate.",
+    )
+    r4 = apply_extraction_heuristics(r4, transcript)
+    assert "RASH_DRIVING" not in r4.issue_tags
+    assert r4.issue_tags == ["AC_COOLING"]
+    assert r4.urgent_escalation is False
+    assert "rash driving" not in r4.ai_summary.lower()
+    assert "driving was good" in r4.ai_summary.lower()
+
 
 async def test_extraction_end_to_end_with_mock_sarvam():
     """Full extraction: mock Sarvam returns structured JSON for a Hinglish transcript;
@@ -473,7 +490,7 @@ def test_extracted_language_labels_are_normalized():
     assert normalize_detected_language("en") == "en-IN"
 
 
-def test_sarvam_stt_url_includes_safety_keyterms():
+def test_sarvam_stt_url_includes_service_keyterms_without_safety_bias():
     import json
     from urllib.parse import parse_qs, urlparse
 
@@ -483,8 +500,9 @@ def test_sarvam_stt_url_includes_safety_keyterms():
     params = parse_qs(urlparse(client.url).query)
     assert params["model"] == ["saaras:v4"]
     keyterms = json.loads(params["keyterms"][0])
-    assert "rash driving" in keyterms
-    assert "रैश ड्राइविंग" in keyterms
+    assert "AC cooling" in keyterms
+    assert "bus cleanliness" in keyterms
+    assert not any("rash" in term.lower() or "रश" in term or "रैश" in term for term in keyterms)
 
 
 def test_sarvam_stt_auto_language_url_and_detected_language_normalization():
@@ -581,6 +599,8 @@ def test_goodbye_detection_supports_hindi_script_and_romanized_text():
     assert is_goodbye_text("आपका दिन शुभ हो, अलविदा।")
     assert is_goodbye_text("Aapka din shubh ho, alvida.")
     assert is_goodbye_text("Thank you for your feedback. Goodbye.")
+    assert is_goodbye_text("Humsafar Travels chunne ke liye dhanyavad, apna khayal rakhiyega.")
+    assert is_goodbye_text("Take care, goodbye.")
     assert not is_goodbye_text("AC aur safai kaisi lagi?")
 
 
@@ -618,6 +638,7 @@ async def test_terminal_goodbye_stops_streaming_before_second_closing(monkeypatc
 
     assert spoken == ["आपके feedback के लिए बहुत धन्यवाद, अलविदा।"]
     assert session._initiated_hangup is True
+    assert session._goodbye_started is True
     assert session._stopped.is_set()
     assert hangups == ["hangup"]
     agent_turns = [t["text"] for t in session.transcript if t["speaker"] == "agent"]
@@ -699,6 +720,9 @@ def test_sarvam_stt_url_requests_final_timestamps():
     client = SarvamSTTClient(url="wss://stt.example/ws", api_key="", language="hi-IN")
     params = parse_qs(urlparse(client.url).query)
     assert params["return_timestamps"] == ["true"]
+    assert params["silence_duration_ms"] == ["1200"]
+    keyterms = params["keyterms"][0]
+    assert "rash driving" not in keyterms.lower()
 
 
 async def test_low_confidence_speech_start_does_not_barge_in():
@@ -714,6 +738,85 @@ async def test_low_confidence_speech_start_does_not_barge_in():
     await session._handle_barge_in(0.68)
     assert cleared == []
     assert session.generation == 0
+
+
+async def test_isolated_rash_driving_noise_is_confirmed_before_escalation(monkeypatch):
+    from app.voice.plivo_ws import VoiceCallSession
+    import app.voice.plivo_ws as pw
+
+    async def fail_if_llm_called(*args, **kwargs):
+        raise AssertionError("LLM should not treat isolated severe noise as confirmed")
+        yield ""
+
+    monkeypatch.setattr(pw, "sentence_chunks", fail_if_llm_called)
+    session = VoiceCallSession(None, "job")
+    session.job = type("Job", (), {"passenger_name": "Mazhar", "preferred_language": "hi-IN"})()
+    spoken = []
+
+    async def fake_speak(text, generation):
+        spoken.append(text)
+        return True
+
+    session._speak_text = fake_speak
+    await session._respond("रश ड्राइविंग।", 0)
+    assert spoken == ["Maaf kijiye, awaaz clear nahi thi. Kya aap driver ki rash driving ki baat kar rahe hain?"]
+
+
+async def test_time_constrained_response_never_asks_new_question(monkeypatch):
+    from app.voice.plivo_ws import VoiceCallSession
+    import app.voice.plivo_ws as pw
+
+    async def late_chunks(conversation, system_prompt, client_factory=None, session_id=None):
+        yield "यह सुनकर अच्छा लगा।"
+        yield "बस समय पर पहुँची थी या लेट थी?"
+
+    monkeypatch.setattr(pw, "sentence_chunks", late_chunks)
+    session = VoiceCallSession(None, "job")
+    session._system_prompt = lambda: "system"
+    session._closing_start_ms = lambda: 10_000
+    spoken = []
+    goodbye_calls = []
+
+    async def fake_speak(text, generation):
+        spoken.append(text)
+        return True
+
+    async def fake_goodbye():
+        goodbye_calls.append("goodbye")
+
+    class FakePacer:
+        async def drain(self):
+            return None
+
+    session._speak_text = fake_speak
+    session._say_goodbye = fake_goodbye
+    session.pacer = FakePacer()
+    await session._respond("ड्राइविंग अच्छा था", 0)
+    assert spoken == ["यह सुनकर अच्छा लगा।"]
+    assert goodbye_calls == ["goodbye"]
+
+
+async def test_opening_waits_until_audio_playback_drains():
+    from app.voice.plivo_ws import VoiceCallSession
+
+    session = VoiceCallSession(None, "job")
+    events = []
+
+    async def fake_speak(text, generation):
+        events.append("speak")
+        return True
+
+    class FakePacer:
+        async def drain(self):
+            events.append("drain")
+            assert not session._opening_done.is_set()
+
+    session.job = type("Job", (), {"passenger_name": "Mazhar", "preferred_language": "hi-IN"})()
+    session._speak_text = fake_speak
+    session.pacer = FakePacer()
+    await session._speak_opening()
+    assert events == ["speak", "drain"]
+    assert session._opening_done.is_set()
 
 
 async def test_opening_is_not_interrupted_and_real_debounce_waits_for_completion():

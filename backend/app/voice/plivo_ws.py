@@ -37,13 +37,15 @@ from .sarvam_client import SarvamSTTClient, SarvamTTSClient
 
 log = logging.getLogger(__name__)
 
-ENDPOINTING_DEBOUNCE_S = 0.6
+ENDPOINTING_DEBOUNCE_S = 0.35
 MAX_TURNS = 8
 CLOSING_BUFFER_SECONDS = 12
 
 GOODBYE_MARKERS = (
     "alvida", "अलविदा", "goodbye", "bye",
     "aapka din shubh", "आपका दिन शुभ",
+    "apna khayal", "apna khyal", "अपना ख्याल", "अपना ख़याल",
+    "khayal rakhiyega", "khyal rakhiyega", "take care",
     "have a great day", "have a nice day",
 )
 
@@ -57,6 +59,20 @@ def is_goodbye_text(text: str) -> bool:
 UNCLEAR_TRANSCRIPT = "[unclear noise or no audible answer]"
 AUTO_LANGUAGE = "auto"
 DEFAULT_VOICE_LANGUAGE = "hi-IN"
+SERIOUS_CONFIRMATION_LINES = {
+    "hi": "Maaf kijiye, awaaz clear nahi thi. Kya aap driver ki rash driving ki baat kar rahe hain?",
+    "mr": "माफ करा, आवाज स्पष्ट नव्हता. तुम्ही driver च्या rash driving बद्दल बोलत होता का?",
+    "en": "Sorry, the audio was unclear. Were you saying that the driver was driving rashly?",
+}
+
+
+def is_uncertain_serious_driving_report(text: str) -> bool:
+    """Short isolated severe-driving phrases need confirmation, not instant escalation."""
+    normalized = re.sub(r"[.!?,।\s]+", " ", (text or "").lower()).strip()
+    severe = re.search(r"rash\s+driving|dangerous\s+driving|रश\s+ड्राइविंग|रैश\s+ड्राइविंग", normalized)
+    return bool(severe and len(normalized.split()) <= 5)
+
+
 CLOSING_LINES = {
     "hi": "धन्यवाद! आपकी प्रतिक्रिया हमारे लिए बहुत महत्वपूर्ण है। आपका दिन शुभ हो।",
     "mr": "धन्यवाद! तुमचा अभिप्राय आमच्यासाठी खूप महत्त्वाचा आहे. तुमचा दिवस शुभ हो.",
@@ -397,13 +413,21 @@ class VoiceCallSession:
     # ---------------- speaking ----------------
 
     def _system_prompt(self) -> str:
-        return build_system_prompt(
+        prompt = build_system_prompt(
             operator_name=self.operator.name if self.operator else "the bus operator",
             passenger_name=self.job.passenger_name,
             route_name=self.trip.route_name if self.trip else "bus",
             bus_number=self.bus.bus_number if self.bus else "",
             driver_name=self.trip.driver_name if self.trip else "",
         )
+        remaining_ms = self._closing_start_ms() - self._elapsed_ms()
+        if remaining_ms <= 12_000:
+            prompt += (
+                "\nTime constraint: the mandatory call closing is imminent. "
+                "Do not ask any new question. Acknowledge the passenger's latest answer "
+                "briefly and say one final goodbye now."
+            )
+        return prompt
 
     def _explicit_voice_language(self) -> Optional[str]:
         configured = (self.job.preferred_language or AUTO_LANGUAGE).strip()
@@ -453,6 +477,10 @@ class VoiceCallSession:
             opening = self._opening_text()
             await self._speak_text(opening, self.generation)
             self.transcript.append({"speaker": "agent", "text": opening, "timestamp_ms": self._elapsed_ms()})
+            if self.pacer:
+                # Synthesis finishing is not playback finishing. Keep the opening
+                # protected until the last frame has actually reached the phone.
+                await self.pacer.drain()
         finally:
             self._opening_done.set()
 
@@ -537,7 +565,8 @@ class VoiceCallSession:
             "speaker": "passenger", "text": passenger_text, "timestamp_ms": self._elapsed_ms(),
         })
         self._turns += 1
-        if self._turns > MAX_TURNS or self._elapsed_ms() >= self._closing_start_ms():
+        if (self._turns > MAX_TURNS or self._elapsed_ms() >= self._closing_start_ms()
+                or self._closing_start_ms() - self._elapsed_ms() <= 5_000):
             await self._say_goodbye()
             return
         if self._response_task and not self._response_task.done():
@@ -556,6 +585,16 @@ class VoiceCallSession:
             self._hangup_task = asyncio.create_task(self._hangup_call())
 
     async def _respond(self, passenger_text: str, generation: int):
+        if is_uncertain_serious_driving_report(passenger_text):
+            lang = self._speech_language().split("-", 1)[0]
+            confirmation = SERIOUS_CONFIRMATION_LINES.get(lang, SERIOUS_CONFIRMATION_LINES["hi"])
+            ok = await self._speak_text(confirmation, generation)
+            if ok:
+                self.transcript.append({
+                    "speaker": "agent", "text": confirmation, "timestamp_ms": self._elapsed_ms(),
+                })
+            return
+
         agent_text_parts = []
 
         def record_agent_text():
@@ -577,6 +616,12 @@ class VoiceCallSession:
                 if generation != self.generation or self._stopped.is_set():
                     record_agent_text()  # preserve the interrupted context for extraction
                     return
+                time_constrained = self._closing_start_ms() - self._elapsed_ms() <= 12_000
+                if time_constrained and ("?" in sentence or "؟" in sentence):
+                    # Near the mandatory hangup boundary, a new question cannot
+                    # receive a useful answer; keep any acknowledgment but skip
+                    # question sentences even if the model ignores the prompt.
+                    break
                 agent_text_parts.append(sentence)
                 ok = await self._speak_text(sentence, generation)
                 if not ok:
@@ -584,12 +629,23 @@ class VoiceCallSession:
                     return
                 if is_goodbye_text(sentence):
                     terminal_goodbye = True
+                    # Natural model-generated farewells deserve the same protection
+                    # as the canonical forced goodbye; a late passenger noise burst
+                    # must not erase or duplicate the ending.
+                    self._goodbye_started = True
                     break
             full = record_agent_text()
             if terminal_goodbye or (full and is_goodbye_text(full)):
+                self._goodbye_started = True
                 await self.pacer.drain()
                 self._request_hangup()
                 self._stopped.set()
+            elif (not self._stopped.is_set() and not self._goodbye_started
+                  and self._closing_start_ms() - self._elapsed_ms() <= 12_000):
+                # Preserve any acknowledgment already queued, then append exactly
+                # one canonical closing. This is deterministic even when the LLM
+                # tries to ask another question near the vendor time limit.
+                await self._say_goodbye()
         except asyncio.CancelledError:
             record_agent_text()
         except Exception as e:

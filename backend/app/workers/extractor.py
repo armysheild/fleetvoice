@@ -44,7 +44,7 @@ Extract structured feedback. Rating guidance:
 Set urgent_escalation=true if: lost luggage, rash/dangerous driving, any safety threat, harassment, or rating is 1.
 issue_tags must come only from the allowed enum. Use NONE only if the passenger raised no issues.
 detected_language must be the passenger's actual BCP-47 Indian locale (for example hi-IN, mr-IN, en-IN, ta-IN, te-IN, bn-IN, gu-IN, kn-IN, or pa-IN); use hi-IN for Hindi/Hinglish.
-Telephony STT can confuse "rash driving" with the phonetically similar nonstandard phrase "rest driving"; when the passenger is describing unsafe driving, treat either phrase as RASH_DRIVING.
+Telephony STT can confuse service words with severe safety phrases. Treat RASH_DRIVING as confirmed only when the passenger clearly and coherently describes dangerous/rash driving or confirms it. If the passenger later corrects the transcript or says driving was good, trust the later explicit correction and do not keep RASH_DRIVING. An isolated one- or two-word severe phrase without context is uncertain evidence, especially when it answers an unrelated question such as cleanliness.
 Bracketed transcript entries such as "[unclear noise or no audible answer]" are internal markers, not passenger feedback; ignore them completely when extracting facts. Use only claims explicitly supported by passenger speech. Never infer that AC, cleanliness, staff behavior, comfort, punctuality, or any other topic was satisfactory merely because the agent asked about it or replied politely. If the passenger did not answer a topic, omit that topic from ai_summary. Treat extremely short noise-like or uncertain replies cautiously; do not convert them into detailed positive claims.
 
 Calibration examples:
@@ -113,8 +113,54 @@ async def extract_with_sarvam(transcript: list[dict], client_factory=None) -> Ex
     return extracted
 
 
-def apply_extraction_heuristics(review: ExtractedReview) -> ExtractedReview:
+def passenger_retracted_rash_driving(transcript: list[dict] | None) -> bool:
+    """Detect an explicit later passenger clarification that driving was good."""
+    if not transcript:
+        return False
+    passenger_texts = [str(t.get("text", "")) for t in transcript if t.get("speaker") == "passenger"]
+    rash_index = None
+    rash_re = re.compile(r"rash|rash driving|dangerous driving|रश\s*ड्राइव|रैश\s*ड्राइव", re.I)
+    for i, text in enumerate(passenger_texts):
+        if rash_re.search(text):
+            rash_index = i
+            break
+    later_texts = passenger_texts[rash_index + 1:] if rash_index is not None else passenger_texts
+    positive_patterns = [
+        re.compile(r"ड्राइविंग\s+(अच्छा|अच्छी|ठीक|सही)"),
+        re.compile(r"driving\s+(was\s+)?(achha|accha|achhi|theek|thik|sahi|good|fine)", re.I),
+    ]
+    for text in later_texts:
+        for pattern in positive_patterns:
+            match = pattern.search(text)
+            if not match:
+                continue
+            # Do not treat "driving achhi nahi thi" as a positive correction.
+            following = text[match.end():match.end() + 28].lower()
+            if not re.search(r"nahi|nahin|नहीं|नही", following):
+                return True
+    return False
+
+
+def _remove_false_rash_claims(summary: str) -> str:
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", summary or "") if s.strip()]
+    kept = [s for s in sentences if not re.search(r"rash|rushed|dangerous driving", s, re.I)]
+    cleaned = " ".join(kept).strip()
+    correction = ("The passenger later clarified that the driving was good, so an earlier unclear "
+                  "driving transcription is not treated as a confirmed safety complaint.")
+    return f"{cleaned} {correction}".strip() if cleaned else correction
+
+
+def apply_extraction_heuristics(review: ExtractedReview, transcript: list[dict] | None = None) -> ExtractedReview:
     """Deterministic safety net on top of the LLM judgment."""
+    if "RASH_DRIVING" in review.issue_tags and passenger_retracted_rash_driving(transcript):
+        review.issue_tags = [tag for tag in review.issue_tags if tag != "RASH_DRIVING"]
+        if not review.issue_tags:
+            review.issue_tags = ["NONE"]
+        if "LOST_LUGGAGE" not in review.issue_tags and review.rating != 1:
+            review.urgent_escalation = False
+        if review.sentiment == "URGENT":
+            review.sentiment = "NEGATIVE" if review.rating <= 2 else "NEUTRAL"
+        review.ai_summary = _remove_false_rash_claims(review.ai_summary)
     if review.rating == 1 or URGENT_TAGS.intersection(review.issue_tags):
         review.urgent_escalation = True
     if review.urgent_escalation and review.sentiment not in ("URGENT", "NEGATIVE"):
@@ -158,7 +204,7 @@ async def _run_extraction_locked(call_job_id: str, client_factory=None) -> bool:
             await schedule_extraction_backoff(call_job_id)
             return False
 
-        extracted = apply_extraction_heuristics(extracted)
+        extracted = apply_extraction_heuristics(extracted, transcript)
         trip = await db.get(Trip, job.trip_id)
 
         review = CallReview(

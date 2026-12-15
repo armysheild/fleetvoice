@@ -36,7 +36,9 @@ class SarvamSTTClient:
 
     REALTIME_URL = "wss://api.sarvam.ai/speech-to-text-realtime/ws"
     DOMAIN_KEYTERMS = [
-        "rash driving", "रैश ड्राइविंग", "रश ड्राइविंग", "dangerous driving",
+        # Safety phrases are intentionally not force-biased: keyterm biasing can
+        # hallucinate severe accusations from noisy short speech. Clear natural
+        # speech is still recognized, while ordinary service vocabulary benefits.
         "lost luggage", "AC cooling", "late arrival", "staff behavior",
         "overcharging", "boarding issue", "bus cleanliness",
     ]
@@ -49,7 +51,7 @@ class SarvamSTTClient:
         if "language_code=" not in base:
             keyterms = quote(json.dumps(self.DOMAIN_KEYTERMS, ensure_ascii=False, separators=(",", ":")), safe="")
             params = (f"language_code={language}&model=saaras%3Av4&stream_type=fast&encoding=mulaw"
-                      f"&sample_rate=8000&silence_duration_ms=700&return_timestamps=true&keyterms={keyterms}")
+                      f"&sample_rate=8000&silence_duration_ms=1200&return_timestamps=true&keyterms={keyterms}")
             base = f"{base}{'&' if '?' in base else '?'}{params}"
         self.url = base
         self.ws = None
