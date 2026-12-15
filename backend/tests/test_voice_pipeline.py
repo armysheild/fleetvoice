@@ -740,6 +740,29 @@ async def test_low_confidence_speech_start_does_not_barge_in():
     assert session.generation == 0
 
 
+async def test_outbound_pacer_flushes_short_final_tail_and_drains():
+    from app.voice.plivo_ws import OutboundPacer
+
+    sent = []
+
+    async def send_frame(frame):
+        sent.append(frame)
+
+    class FakeRecorder:
+        async def add_outbound(self, frame):
+            return None
+
+    pacer = OutboundPacer(send_frame, FakeRecorder())
+    await pacer.start()
+    await pacer.push(b"\x01" * 104)
+    await asyncio.wait_for(pacer.drain(), timeout=0.2)
+    await pacer.stop()
+    assert len(sent) == 1
+    assert len(sent[0]) == 320
+    assert sent[0][:104] == b"\x01" * 104
+    assert sent[0][104:] == b"\x00" * 216
+
+
 async def test_isolated_rash_driving_noise_is_confirmed_before_escalation(monkeypatch):
     from app.voice.plivo_ws import VoiceCallSession
     import app.voice.plivo_ws as pw

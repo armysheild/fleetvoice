@@ -127,6 +127,12 @@ class OutboundPacer:
                 if len(self._buf) >= BYTES_PER_FRAME:
                     frame = bytes(self._buf[:BYTES_PER_FRAME])
                     del self._buf[:BYTES_PER_FRAME]
+                elif self._buf:
+                    # Flush the final short tail as a zero-padded 20ms frame.
+                    # Without this, the tail would remain buffered forever and
+                    # drain() would never permit goodbye playback/hangup to finish.
+                    frame = bytes(self._buf).ljust(BYTES_PER_FRAME, b"\x00")
+                    self._buf.clear()
                 else:
                     frame = None
             if frame is not None:
