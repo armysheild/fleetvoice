@@ -49,7 +49,7 @@ class SarvamSTTClient:
         if "language_code=" not in base:
             keyterms = quote(json.dumps(self.DOMAIN_KEYTERMS, ensure_ascii=False, separators=(",", ":")), safe="")
             params = (f"language_code={language}&model=saaras%3Av4&stream_type=fast&encoding=mulaw"
-                      f"&sample_rate=8000&silence_duration_ms=700&keyterms={keyterms}")
+                      f"&sample_rate=8000&silence_duration_ms=700&return_timestamps=true&keyterms={keyterms}")
             base = f"{base}{'&' if '?' in base else '?'}{params}"
         self.url = base
         self.ws = None
@@ -69,13 +69,30 @@ class SarvamSTTClient:
         """Translate realtime-API events into the pipeline's internal schema."""
         event = msg.get("event", "")
         if event in ("vad.speech_start", "vad.speech_end"):
-            return {"type": event}
+            return {"type": event, "data": {
+                "utterance_idx": msg.get("utterance_idx"),
+                "confidence": msg.get("confidence"),
+                "speech_end_s": msg.get("speech_end_s"),
+            }}
         if event == "transcript.final":
             detected = msg.get("language") or msg.get("language_code") or ""
             return {"type": "transcript.final",
-                    "data": {"transcript": msg.get("text", ""), "language_code": detected}}
+                    "data": {
+                        "transcript": msg.get("text", ""),
+                        "language_code": detected,
+                        "language_confidence": msg.get("language_confidence"),
+                        "utterance_idx": msg.get("utterance_idx"),
+                        "start_s": msg.get("start_s"),
+                        "end_s": msg.get("end_s"),
+                        "speech_start_s": msg.get("speech_start_s"),
+                        "speech_end_s": msg.get("speech_end_s"),
+                    }}
         if event == "transcript.partial":
-            return {"type": "transcript.partial", "data": {"transcript": msg.get("text", "")}}
+            return {"type": "transcript.partial", "data": {
+                "transcript": msg.get("text", ""),
+                "utterance_idx": msg.get("utterance_idx"),
+                "language_code": msg.get("language") or msg.get("language_code") or "",
+            }}
         if event == "error":
             return {"type": "error", "data": msg}
         return None  # session.begin, pong, config.updated, vad noise — not consumed

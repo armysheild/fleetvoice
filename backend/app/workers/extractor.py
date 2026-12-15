@@ -45,10 +45,12 @@ Set urgent_escalation=true if: lost luggage, rash/dangerous driving, any safety 
 issue_tags must come only from the allowed enum. Use NONE only if the passenger raised no issues.
 detected_language must be the passenger's actual BCP-47 Indian locale (for example hi-IN, mr-IN, en-IN, ta-IN, te-IN, bn-IN, gu-IN, kn-IN, or pa-IN); use hi-IN for Hindi/Hinglish.
 Telephony STT can confuse "rash driving" with the phonetically similar nonstandard phrase "rest driving"; when the passenger is describing unsafe driving, treat either phrase as RASH_DRIVING.
+Bracketed transcript entries such as "[unclear noise or no audible answer]" are internal markers, not passenger feedback; ignore them completely when extracting facts. Use only claims explicitly supported by passenger speech. Never infer that AC, cleanliness, staff behavior, comfort, punctuality, or any other topic was satisfactory merely because the agent asked about it or replied politely. If the passenger did not answer a topic, omit that topic from ai_summary. Treat extremely short noise-like or uncertain replies cautiously; do not convert them into detailed positive claims.
 
 Calibration examples:
 - Passenger: "Bahut kharab! Driver rash driving kar raha tha, hum dar gaye." -> rating 1, sentiment URGENT, issue_tags [RASH_DRIVING], urgent_escalation true.
 - Passenger: "Safar accha tha bas AC slow tha." -> rating 3, sentiment NEUTRAL, issue_tags [AC_COOLING], urgent_escalation false.
+- Agent asks about AC/cleanliness but passenger gives no audible answer; later passenger says only that the bus was on time -> do not claim AC or cleanliness feedback in ai_summary.
 
 Transcript:
 {transcript}

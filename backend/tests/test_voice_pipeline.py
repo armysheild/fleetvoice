@@ -354,9 +354,9 @@ async def test_closing_deadline_and_localized_closing(monkeypatch):
     from types import SimpleNamespace
     from app.voice.plivo_ws import VoiceCallSession
 
-    monkeypatch.setattr(settings, "call_time_limit_seconds", 60)
+    monkeypatch.setattr(settings, "call_time_limit_seconds", 58)
     session = VoiceCallSession(None, "job")
-    assert session._closing_start_ms() == 48_000
+    assert session._closing_start_ms() == 46_000
 
     session.job = SimpleNamespace(preferred_language="hi-IN")
     assert "धन्यवाद" in session._closing_text()
@@ -574,3 +574,129 @@ async def test_voice_pipeline_handles_ten_concurrent_streams(monkeypatch, tmp_pa
         await app_task
         stt_server.close()
         tts_server.close()
+
+
+def test_goodbye_detection_supports_hindi_script_and_romanized_text():
+    from app.voice.plivo_ws import is_goodbye_text
+
+    assert is_goodbye_text("आपका दिन शुभ हो, अलविदा।")
+    assert is_goodbye_text("Aapka din shubh ho, alvida.")
+    assert is_goodbye_text("Thank you for your feedback. Goodbye.")
+    assert not is_goodbye_text("AC aur safai kaisi lagi?")
+
+
+async def test_terminal_goodbye_stops_streaming_before_second_closing(monkeypatch):
+    from app.voice.plivo_ws import VoiceCallSession
+    import app.voice.plivo_ws as pw
+
+    async def goodbye_chunks(conversation, system_prompt, client_factory=None, session_id=None):
+        yield "आपके feedback के लिए बहुत धन्यवाद, अलविदा।"
+        yield "धन्यवाद! आपकी प्रतिक्रिया हमारे लिए बहुत महत्वपूर्ण है।"
+
+    monkeypatch.setattr(pw, "sentence_chunks", goodbye_chunks)
+    session = VoiceCallSession(None, "job")
+    session._system_prompt = lambda: "system"
+    spoken = []
+    hangups = []
+
+    async def fake_speak(text, generation):
+        spoken.append(text)
+        return True
+
+    async def fake_hangup():
+        hangups.append("hangup")
+
+    class FakePacer:
+        async def drain(self):
+            return None
+
+    session._speak_text = fake_speak
+    session._hangup_call = fake_hangup
+    session.pacer = FakePacer()
+
+    await session._respond("जर्नी अच्छा रहा", 0)
+    await asyncio.sleep(0)
+
+    assert spoken == ["आपके feedback के लिए बहुत धन्यवाद, अलविदा।"]
+    assert session._initiated_hangup is True
+    assert session._stopped.is_set()
+    assert hangups == ["hangup"]
+    agent_turns = [t["text"] for t in session.transcript if t["speaker"] == "agent"]
+    assert len(agent_turns) == 1
+
+
+async def test_forced_goodbye_requests_immediate_hangup():
+    from app.voice.plivo_ws import VoiceCallSession
+
+    session = VoiceCallSession(None, "job")
+    hangups = []
+
+    async def fake_speak(text, generation):
+        return True
+
+    async def fake_hangup():
+        hangups.append("hangup")
+
+    class FakePacer:
+        async def drain(self):
+            return None
+
+    session.job = type("Job", (), {"preferred_language": "hi-IN"})()
+    session._speak_text = fake_speak
+    session._hangup_call = fake_hangup
+    session.pacer = FakePacer()
+
+    await session._say_goodbye()
+    await asyncio.sleep(0)
+
+    assert hangups == ["hangup"]
+    assert session._initiated_hangup is True
+    assert session._stopped.is_set()
+
+
+def test_uncertain_stt_noise_detection_uses_vad_and_partial_evidence():
+    from app.voice.plivo_ws import VoiceCallSession
+
+    session = VoiceCallSession(None, "job")
+    session._utterance_vad_confidence[3] = 0.68
+    assert session._is_uncertain_transcript({
+        "utterance_idx": 3, "speech_start_s": "58.4", "speech_end_s": "59.6",
+    }) is True
+
+    session._utterance_vad_confidence[4] = 0.97
+    session._utterance_partials[4] = ["ठीक", "ठीक है"]
+    assert session._is_uncertain_transcript({
+        "utterance_idx": 4, "speech_start_s": "23.0", "speech_end_s": "24.0",
+    }) is False
+
+    session._utterance_vad_confidence[5] = 0.97
+    assert session._is_uncertain_transcript({
+        "utterance_idx": 5, "speech_start_s": "30.0", "speech_end_s": "31.0",
+    }) is True
+
+
+def test_sarvam_stt_normalization_preserves_vad_and_final_metadata():
+    from app.voice.sarvam_client import SarvamSTTClient
+
+    vad = SarvamSTTClient._normalize({"event": "vad.speech_start", "utterance_idx": 7, "confidence": 0.68})
+    assert vad == {"type": "vad.speech_start", "data": {
+        "utterance_idx": 7, "confidence": 0.68, "speech_end_s": None,
+    }}
+
+    final = SarvamSTTClient._normalize({
+        "event": "transcript.final", "utterance_idx": 7, "text": "ठीक है।",
+        "language": "hi-IN", "language_confidence": 0.9,
+        "start_s": "23.1", "end_s": "24.0", "speech_start_s": "23.3", "speech_end_s": "23.9",
+    })
+    assert final["data"]["utterance_idx"] == 7
+    assert final["data"]["language_confidence"] == 0.9
+    assert final["data"]["speech_end_s"] == "23.9"
+
+
+def test_sarvam_stt_url_requests_final_timestamps():
+    from urllib.parse import parse_qs, urlparse
+    from app.voice.sarvam_client import SarvamSTTClient
+
+    client = SarvamSTTClient(url="wss://stt.example/ws", api_key="", language="hi-IN")
+    params = parse_qs(urlparse(client.url).query)
+    assert params["return_timestamps"] == ["true"]

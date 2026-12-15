@@ -17,6 +17,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 import time
 
 import httpx
@@ -40,7 +41,20 @@ ENDPOINTING_DEBOUNCE_S = 0.6
 MAX_TURNS = 8
 CLOSING_BUFFER_SECONDS = 12
 
-GOODBYE_MARKERS = ("bye", "alvida", "dhanyavaad", "thank you", "thanks", "नमस्ते धन्यवाद")
+GOODBYE_MARKERS = (
+    "alvida", "अलविदा", "goodbye", "bye",
+    "aapka din shubh", "आपका दिन शुभ",
+    "have a great day", "have a nice day",
+)
+
+
+def is_goodbye_text(text: str) -> bool:
+    """Detect terminal farewells in both romanized Hindi and Indian scripts."""
+    normalized = re.sub(r"\s+", " ", (text or "").lower()).strip()
+    return any(marker in normalized for marker in GOODBYE_MARKERS)
+
+
+UNCLEAR_TRANSCRIPT = "[unclear noise or no audible answer]"
 AUTO_LANGUAGE = "auto"
 DEFAULT_VOICE_LANGUAGE = "hi-IN"
 CLOSING_LINES = {
@@ -138,6 +152,7 @@ class VoiceCallSession:
         self.generation = 0
         self.transcript: list[dict] = []
         self.started_at = time.monotonic()
+        self.ended_at: Optional[float] = None
         self.recorder = StereoRecorder()
         self.pacer: Optional[OutboundPacer] = None
         self.stt: Optional[SarvamSTTClient] = None
@@ -148,12 +163,15 @@ class VoiceCallSession:
         self._response_task: Optional[asyncio.Task] = None
         self._debounce_task: Optional[asyncio.Task] = None
         self._pending_finals: list[str] = []
+        self._utterance_partials: dict[int, list[str]] = {}
+        self._utterance_vad_confidence: dict[int, float] = {}
         self._stopped = asyncio.Event()
         self._passenger_speaking = False
         self._turns = 0
         self._initiated_hangup = False
         self._goodbye_started = False
         self._watchdog_task: Optional[asyncio.Task] = None
+        self._hangup_task: Optional[asyncio.Task] = None
 
         self.job: Optional[CallJob] = None
         self.operator: Optional[Operator] = None
@@ -210,6 +228,7 @@ class VoiceCallSession:
                 log.error("STT connect failed for job %s: %s", self.call_job_id, e)
 
             await self._stopped.wait()
+            self.ended_at = time.monotonic()
         finally:
             for t in tasks:
                 t.cancel()
@@ -306,21 +325,55 @@ class VoiceCallSession:
             mtype = msg.get("type", "")
             if mtype == "closed":
                 return
+            data = msg.get("data") or {}
             if mtype == "vad.speech_start":
+                idx = data.get("utterance_idx")
+                try:
+                    confidence = float(data.get("confidence"))
+                except (TypeError, ValueError):
+                    confidence = None
+                if idx is not None and confidence is not None:
+                    self._utterance_vad_confidence[int(idx)] = confidence
                 await self._handle_barge_in()
+            elif mtype == "transcript.partial":
+                idx = data.get("utterance_idx")
+                text = data.get("transcript", "").strip()
+                if idx is not None and text:
+                    self._utterance_partials.setdefault(int(idx), []).append(text)
             elif mtype == "transcript.final":
-                data = msg.get("data") or {}
                 detected = canonical_voice_language(data.get("language_code"))
                 if detected:
                     self.detected_language = detected
                 text = data.get("transcript", "").strip()
                 if text:
+                    if self._is_uncertain_transcript(data):
+                        log.info("uncertain STT final for job %s replaced with unclear marker: %r", self.call_job_id, text)
+                        text = UNCLEAR_TRANSCRIPT
                     # merge consecutive finals: a passenger's pause should not
                     # split one utterance into two agent turns
                     self._pending_finals.append(text)
                     if self._debounce_task and not self._debounce_task.done():
                         self._debounce_task.cancel()
                     self._debounce_task = asyncio.create_task(self._debounced_response())
+
+    def _is_uncertain_transcript(self, data: dict) -> bool:
+        """Conservative noise guard using Sarvam VAD confidence and partial coherence."""
+        idx = data.get("utterance_idx")
+        if idx is None:
+            return False
+        idx = int(idx)
+        confidence = self._utterance_vad_confidence.get(idx)
+        try:
+            speech_start = float(data.get("speech_start_s") or data.get("start_s"))
+            speech_end = float(data.get("speech_end_s") or data.get("end_s"))
+            duration = max(0.0, speech_end - speech_start)
+        except (TypeError, ValueError):
+            duration = 0.0
+        partials = self._utterance_partials.get(idx, [])
+        has_partial_evidence = any(p.strip() for p in partials)
+        low_vad_confidence = confidence is not None and confidence < 0.75
+        final_only_short_audio = not has_partial_evidence and 0 < duration < 2.0
+        return low_vad_confidence or final_only_short_audio
 
     # ---------------- barge-in ----------------
 
@@ -476,6 +529,12 @@ class VoiceCallSession:
         gen = self.generation
         self._response_task = asyncio.create_task(self._respond(passenger_text, gen))
 
+    def _request_hangup(self):
+        """Start vendor hangup immediately; independent of recording upload/finalization."""
+        self._initiated_hangup = True
+        if self._hangup_task is None or self._hangup_task.done():
+            self._hangup_task = asyncio.create_task(self._hangup_call())
+
     async def _respond(self, passenger_text: str, generation: int):
         agent_text_parts = []
 
@@ -493,6 +552,7 @@ class VoiceCallSession:
                 client_factory=self.llm_client_factory,
                 session_id=self.call_job_id,
             )
+            terminal_goodbye = False
             async for sentence in chunks:
                 if generation != self.generation or self._stopped.is_set():
                     record_agent_text()  # preserve the interrupted context for extraction
@@ -502,10 +562,13 @@ class VoiceCallSession:
                 if not ok:
                     record_agent_text()
                     return
+                if is_goodbye_text(sentence):
+                    terminal_goodbye = True
+                    break
             full = record_agent_text()
-            if full and any(m in full.lower() for m in GOODBYE_MARKERS):
+            if terminal_goodbye or (full and is_goodbye_text(full)):
                 await self.pacer.drain()
-                self._initiated_hangup = True
+                self._request_hangup()
                 self._stopped.set()
         except asyncio.CancelledError:
             record_agent_text()
@@ -521,7 +584,7 @@ class VoiceCallSession:
         self.transcript.append({"speaker": "agent", "text": closing, "timestamp_ms": self._elapsed_ms()})
         if self.pacer:
             await self.pacer.drain()
-        self._initiated_hangup = True
+        self._request_hangup()
         self._stopped.set()
 
     def _closing_start_ms(self) -> int:
@@ -586,7 +649,13 @@ class VoiceCallSession:
         await self.recorder.stop()
 
         wav_bytes = self.recorder.encode_wav()
-        connected_seconds = int(time.monotonic() - self.started_at)
+        ended_at = self.ended_at or time.monotonic()
+        connected_seconds = int(ended_at - self.started_at)
+        if self._hangup_task:
+            try:
+                await self._hangup_task
+            except Exception as e:
+                log.warning("immediate REST hangup failed for job %s: %s", self.call_job_id, e)
         key = f"recordings/{self.job.operator_id}/{self.call_job_id}.wav"
         try:
             await asyncio.to_thread(put_recording, key, wav_bytes)
@@ -628,7 +697,7 @@ class VoiceCallSession:
             await self.ws.close()
         except Exception:
             pass
-        if self._initiated_hangup:
+        if self._initiated_hangup and self._hangup_task is None:
             await self._hangup_call()
 
 
