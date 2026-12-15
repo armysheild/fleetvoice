@@ -166,6 +166,8 @@ class VoiceCallSession:
         self._utterance_partials: dict[int, list[str]] = {}
         self._utterance_vad_confidence: dict[int, float] = {}
         self._stopped = asyncio.Event()
+        self._opening_done = asyncio.Event()
+        self._opening_done.set()
         self._passenger_speaking = False
         self._turns = 0
         self._initiated_hangup = False
@@ -291,6 +293,7 @@ class VoiceCallSession:
                     start_data = msg.get("start", {})
                     self.stream_id = start_data.get("streamId") or msg.get("streamId")
                     self.stream_encoding = (start_data.get("mediaFormat") or {}).get("encoding") or self.stream_encoding
+                    self._opening_done.clear()
                     asyncio.create_task(self._speak_opening())
                 elif event == "media":
                     payload = msg.get("media", {}).get("payload", "")
@@ -334,7 +337,7 @@ class VoiceCallSession:
                     confidence = None
                 if idx is not None and confidence is not None:
                     self._utterance_vad_confidence[int(idx)] = confidence
-                await self._handle_barge_in()
+                await self._handle_barge_in(confidence)
             elif mtype == "transcript.partial":
                 idx = data.get("utterance_idx")
                 text = data.get("transcript", "").strip()
@@ -377,8 +380,11 @@ class VoiceCallSession:
 
     # ---------------- barge-in ----------------
 
-    async def _handle_barge_in(self):
-        if self._goodbye_started:
+    async def _handle_barge_in(self, confidence: float | None = None):
+        if self._goodbye_started or not self._opening_done.is_set():
+            return
+        if confidence is not None and confidence < 0.75:
+            log.info("ignoring low-confidence noise speech_start for job %s: %.2f", self.call_job_id, confidence)
             return
         self._passenger_speaking = True
         self.generation += 1  # invalidate all in-flight playback
@@ -417,21 +423,21 @@ class VoiceCallSession:
         name = self.job.passenger_name
         lang = self._speech_language().split("-", 1)[0]
         templates = {
-            "en": "Namaste {name}, this is a short automated feedback call from {operator} for your {route} journey on bus {bus}. How was your overall journey?",
-            "mr": "नमस्कार {name}, {operator} च्या {route} प्रवासासाठी, बस {bus}, हा एक छोटा automated feedback call आहे. तुमचा एकूण प्रवास कसा होता?",
-            "bn": "নমস্কার {name}, {operator}-এর {route} যাত্রার জন্য, বাস {bus}, এটি একটি ছোট automated feedback call। আপনার সামগ্রিক যাত্রা কেমন ছিল?",
-            "gu": "નમસ્તે {name}, {operator} ની {route} મુસાફરી માટે, બસ {bus}, આ એક ટૂંકી automated feedback call છે. તમારી એકંદર મુસાફરી કેવી રહી?",
-            "kn": "ನಮಸ್ತೆ {name}, {operator} ನ {route} ಪ್ರಯಾಣಕ್ಕಾಗಿ, ಬಸ್ {bus}, ಇದು ಒಂದು ಚಿಕ್ಕ automated feedback call. ನಿಮ್ಮ ಒಟ್ಟು ಪ್ರಯಾಣ ಹೇಗಿತ್ತು?",
-            "pa": "ਸਤ ਸ੍ਰੀ ਅਕਾਲ {name}, {operator} ਦੀ {route} ਯਾਤਰਾ ਲਈ, ਬੱਸ {bus}, ਇਹ ਇੱਕ ਛੋਟੀ automated feedback call ਹੈ। ਤੁਹਾਡੀ ਕੁੱਲ ਯਾਤਰਾ ਕਿਵੇਂ ਰਹੀ?",
-            "ta": "வணக்கம் {name}, {operator}-ன் {route} பயணத்திற்காக, பஸ் {bus}, இது ஒரு சிறிய automated feedback அழைப்பு. உங்கள் ஒட்டுமொத்த பயணம் எப்படி இருந்தது?",
-            "te": "నమస్తే {name}, {operator} యొక్క {route} ప్రయాణం కోసం, బస్సు {bus}, ఇది ఒక చిన్న automated feedback call. మీ మొత్తం ప్రయాణం ఎలా ఉంది?",
+            "en": "Namaste {name}, this is a short automated feedback call from {operator}. How was your {route} journey?",
+            "mr": "नमस्कार {name}, {operator} कडून हा छोटा automated feedback call आहे. तुमचा {route} प्रवास कसा होता?",
+            "bn": "নমস্কার {name}, {operator} থেকে এটি একটি ছোট automated feedback call। আপনার {route} যাত্রা কেমন ছিল?",
+            "gu": "નમસ્તે {name}, {operator} તરફથી આ ટૂંકી automated feedback call છે. તમારી {route} મુસાફરી કેવી રહી?",
+            "kn": "ನಮಸ್ತೆ {name}, {operator} ನಿಂದ ಇದು ಚಿಕ್ಕ automated feedback call. ನಿಮ್ಮ {route} ಪ್ರಯಾಣ ಹೇಗಿತ್ತು?",
+            "pa": "ਸਤ ਸ੍ਰੀ ਅਕਾਲ {name}, {operator} ਵੱਲੋਂ ਇਹ ਛੋਟੀ automated feedback call ਹੈ। ਤੁਹਾਡੀ {route} ਯਾਤਰਾ ਕਿਵੇਂ ਰਹੀ?",
+            "ta": "வணக்கம் {name}, {operator}-லிருந்து இது ஒரு சிறிய automated feedback அழைப்பு. உங்கள் {route} பயணம் எப்படி இருந்தது?",
+            "te": "నమస్తే {name}, {operator} నుండి ఇది చిన్న automated feedback call. మీ {route} ప్రయాణం ఎలా ఉంది?",
         }
         template = templates.get(lang)
         if template:
             return template.format(name=name, operator=operator, route=route, bus=bus)
         return (
-            f"Namaste {name}, {operator} ki {route} journey, bus {bus}, "
-            "ke liye ye short automated feedback call hai. Aapki overall journey kaisi rahi?"
+            f"Namaste {name}, {operator} ki taraf se ye short automated feedback call hai. "
+            f"Aapki {route} journey kaisi rahi?"
         )
 
     def _closing_text(self) -> str:
@@ -439,11 +445,16 @@ class VoiceCallSession:
         return CLOSING_LINES.get(lang, CLOSING_LINES["hi"])
 
     async def _speak_opening(self):
-        # small delay so the stream is fully established
-        await asyncio.sleep(0.3)
-        opening = self._opening_text()
-        await self._speak_text(opening, self.generation)
-        self.transcript.append({"speaker": "agent", "text": opening, "timestamp_ms": self._elapsed_ms()})
+        # The opening establishes trust/context. Do not let an immediate "hello"
+        # or noise burst clear it before the passenger has heard the purpose.
+        self._opening_done.clear()
+        try:
+            await asyncio.sleep(0.3)  # small delay so the stream is fully established
+            opening = self._opening_text()
+            await self._speak_text(opening, self.generation)
+            self.transcript.append({"speaker": "agent", "text": opening, "timestamp_ms": self._elapsed_ms()})
+        finally:
+            self._opening_done.set()
 
     async def _close_tts(self):
         if self._tts:
@@ -508,6 +519,15 @@ class VoiceCallSession:
         except asyncio.CancelledError:
             return  # a newer final arrived; the replacement task will handle it
         if self._stopped.is_set():
+            return
+        opening_already_done = self._opening_done.is_set()
+        try:
+            await self._opening_done.wait()
+            if not opening_already_done:
+                # A caller who spoke during the opening may still be finishing
+                # their sentence when the opening ends; apply one more debounce.
+                await asyncio.sleep(ENDPOINTING_DEBOUNCE_S)
+        except asyncio.CancelledError:
             return
         passenger_text = " ".join(self._pending_finals).strip()
         self._pending_finals.clear()

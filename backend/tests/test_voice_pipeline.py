@@ -185,7 +185,6 @@ async def test_full_voice_pipeline(monkeypatch, tmp_path):
             # greeting text reached TTS and mentions passenger/route/bus
             assert any("Aarav" in t for t in tts_received_texts)
             assert any("Aurangabad to Pune" in t for t in tts_received_texts)
-            assert any("MH-20-BL-4512" in t for t in tts_received_texts)
 
             # 2) passenger speaks -> final transcript -> LLM -> chunked TTS playback
             tts_received_texts.clear()
@@ -700,3 +699,47 @@ def test_sarvam_stt_url_requests_final_timestamps():
     client = SarvamSTTClient(url="wss://stt.example/ws", api_key="", language="hi-IN")
     params = parse_qs(urlparse(client.url).query)
     assert params["return_timestamps"] == ["true"]
+
+
+async def test_low_confidence_speech_start_does_not_barge_in():
+    from app.voice.plivo_ws import VoiceCallSession
+
+    session = VoiceCallSession(None, "job")
+    cleared = []
+
+    async def fake_clear_audio():
+        cleared.append("clear")
+
+    session._clear_audio = fake_clear_audio
+    await session._handle_barge_in(0.68)
+    assert cleared == []
+    assert session.generation == 0
+
+
+async def test_opening_is_not_interrupted_and_real_debounce_waits_for_completion():
+    from app.voice.plivo_ws import VoiceCallSession
+
+    session = VoiceCallSession(None, "job")
+    cleared = []
+    responses = []
+
+    async def fake_clear_audio():
+        cleared.append("clear")
+
+    async def fake_response(passenger_text, generation):
+        responses.append(passenger_text)
+
+    session._clear_audio = fake_clear_audio
+    session._respond = fake_response
+    session._opening_done.clear()
+    await session._handle_barge_in(0.97)
+    assert cleared == []
+    assert session.generation == 0
+
+    session._pending_finals = ["Hello."]
+    waiter = asyncio.create_task(session._debounced_response())
+    await asyncio.sleep(0.7)
+    assert responses == []
+    session._opening_done.set()
+    await asyncio.sleep(0.8)
+    assert responses == ["Hello."]
