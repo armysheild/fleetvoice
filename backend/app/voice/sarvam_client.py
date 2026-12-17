@@ -51,7 +51,7 @@ class SarvamSTTClient:
         if "language_code=" not in base:
             keyterms = quote(json.dumps(self.DOMAIN_KEYTERMS, ensure_ascii=False, separators=(",", ":")), safe="")
             params = (f"language_code={language}&model=saaras%3Av4&stream_type=fast&encoding=mulaw"
-                      f"&sample_rate=8000&silence_duration_ms=1200&return_timestamps=true&keyterms={keyterms}")
+                      f"&sample_rate=8000&silence_duration_ms=1500&return_timestamps=true&mode=translit&keyterms={keyterms}")
             base = f"{base}{'&' if '?' in base else '?'}{params}"
         self.url = base
         self.ws = None

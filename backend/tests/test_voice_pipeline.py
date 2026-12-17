@@ -63,9 +63,10 @@ async def mock_tts_handler(ws):
             if mtype == "text":
                 text = msg["data"]["text"]
                 tts_received_texts.append(text)
-                # emit 15 x 20ms frames (300ms) of non-zero pcm per sentence
+                # emit 100 x 20ms frames (2s) of non-zero pcm per sentence;
+                # long enough that an interruption can occur during real playback
                 frame = (b"\x01\x02" * 160)
-                for _ in range(15):
+                for _ in range(100):
                     await ws.send(json.dumps({
                         "type": "audio",
                         "data": {"audio": base64.b64encode(frame).decode()},
@@ -194,7 +195,8 @@ async def test_full_voice_pipeline(monkeypatch, tmp_path):
             assert len(response_audio) > 5, "expected response audio after transcript final"
             # both fake-Sarvam sentences were synthesized as separate chunks
             assert "Sunke bahut accha laga ki safar acha raha." in tts_received_texts
-            assert "Kya AC cooling aur cleanliness bhi theek thi?" in tts_received_texts
+            assert "Driver aur staff ka bartav kaisa tha?" in tts_received_texts
+            assert "Kya AC cooling aur cleanliness bhi theek thi?" not in tts_received_texts
             # Scale safeguard: all opening/response utterances reuse one per-call TTS socket.
             assert tts_connection_count == 1
 
@@ -720,7 +722,8 @@ def test_sarvam_stt_url_requests_final_timestamps():
     client = SarvamSTTClient(url="wss://stt.example/ws", api_key="", language="hi-IN")
     params = parse_qs(urlparse(client.url).query)
     assert params["return_timestamps"] == ["true"]
-    assert params["silence_duration_ms"] == ["1200"]
+    assert params["silence_duration_ms"] == ["1500"]
+    assert params["mode"] == ["translit"]
     keyterms = params["keyterms"][0]
     assert "rash driving" not in keyterms.lower()
 
@@ -838,6 +841,7 @@ async def test_opening_waits_until_audio_playback_drains():
     session._speak_text = fake_speak
     session.pacer = FakePacer()
     await session._speak_opening()
+    session._cancel_silence_probe()
     assert events == ["speak", "drain"]
     assert session._opening_done.is_set()
 
@@ -867,5 +871,172 @@ async def test_opening_is_not_interrupted_and_real_debounce_waits_for_completion
     await asyncio.sleep(0.7)
     assert responses == []
     session._opening_done.set()
-    await asyncio.sleep(0.8)
+    session._handle_speech_end(None)
+    deadline = asyncio.get_event_loop().time() + 2.0
+    while not responses and asyncio.get_event_loop().time() < deadline:
+        await asyncio.sleep(0.02)
     assert responses == ["Hello."]
+
+
+async def test_timeliness_is_next_and_bundled_question_is_rewritten(monkeypatch):
+    from types import SimpleNamespace
+    from app.voice.plivo_ws import VoiceCallSession
+    import app.voice.plivo_ws as pw
+
+    async def bundled_chunks(conversation, system_prompt, client_factory=None, session_id=None):
+        yield "Sunke accha laga."
+        yield "Kya AC cooling aur cleanliness bhi theek thi?"
+
+    monkeypatch.setattr(pw, "sentence_chunks", bundled_chunks)
+    session = VoiceCallSession(None, "job")
+    session._system_prompt = lambda: "system"
+    session.job = SimpleNamespace(preferred_language="hi-IN")
+    spoken = []
+
+    async def fake_speak(text, generation):
+        spoken.append(text)
+        return True
+
+    class FakePacer:
+        async def drain(self):
+            return None
+
+    session._speak_text = fake_speak
+    session.pacer = FakePacer()
+    await session._respond("Bahut achhi thi.", 0)
+    session._cancel_silence_probe()
+
+    assert "Sunke accha laga." in spoken
+    assert "Kya bus time par chali aur time par pahunchi?" in spoken
+    assert "Kya AC cooling aur cleanliness bhi theek thi?" not in spoken
+    assert session._last_asked_topic == "timeliness"
+
+
+async def test_volunteered_timeliness_is_not_asked_again(monkeypatch):
+    from types import SimpleNamespace
+    from app.voice.plivo_ws import VoiceCallSession
+    import app.voice.plivo_ws as pw
+
+    async def chunks(conversation, system_prompt, client_factory=None, session_id=None):
+        yield "Shabash."
+        yield "Kya AC cooling aur cleanliness bhi theek thi?"
+
+    monkeypatch.setattr(pw, "sentence_chunks", chunks)
+    session = VoiceCallSession(None, "job")
+    session._system_prompt = lambda: "system"
+    session.job = SimpleNamespace(preferred_language="hi-IN")
+    spoken = []
+
+    async def fake_speak(text, generation):
+        spoken.append(text)
+        return True
+
+    class FakePacer:
+        async def drain(self):
+            return None
+
+    session._speak_text = fake_speak
+    session.pacer = FakePacer()
+    await session._respond("Safar accha raha, bus time pe thi.", 0)
+    session._cancel_silence_probe()
+
+    assert "Driver aur staff ka bartav kaisa tha?" in spoken
+    assert not any("time par chali" in text for text in spoken)
+
+
+async def test_passenger_answer_after_question_is_not_false_barge_in():
+    from app.voice.plivo_ws import VoiceCallSession
+
+    session = VoiceCallSession(None, "job")
+    cleared = []
+
+    async def fake_clear_audio():
+        cleared.append("clear")
+
+    session._clear_audio = fake_clear_audio
+    await session._handle_barge_in(0.97, 3)
+    assert cleared == []
+    assert session.generation == 0
+    assert session._passenger_speaking is True
+
+    session._passenger_speaking = False
+    session._ai_output_active = True
+    await session._handle_barge_in(0.97, 4)
+    assert cleared == ["clear"]
+    assert session.generation == 1
+
+
+def test_reply_language_locks_and_urdu_maps_to_hindi_voice():
+    from app.voice.plivo_ws import VoiceCallSession, canonical_voice_language
+
+    session = VoiceCallSession(None, "job")
+    session._accept_detected_language({"language_code": "hi-IN", "language_confidence": 0.91}, "bahut achhi thi")
+    assert session.detected_language == "hi-IN"
+    assert session._language_locked is True
+    session._accept_detected_language({"language_code": "en-IN", "language_confidence": 0.99}, "this is english now")
+    assert session.detected_language == "hi-IN"
+    assert canonical_voice_language("ur-IN") == "hi-IN"
+
+
+async def test_response_is_held_while_passenger_is_speaking():
+    from app.voice.plivo_ws import VoiceCallSession
+
+    session = VoiceCallSession(None, "job")
+    session._pending_finals = ["first part"]
+    session._passenger_speaking = True
+    session._active_utterance_idx = 3
+    session._schedule_response()
+    assert session._debounce_task is None or session._debounce_task.done()
+
+    session._handle_speech_end(3)
+    assert session._debounce_task is not None
+    session._debounce_task.cancel()
+    try:
+        await session._debounce_task
+    except asyncio.CancelledError:
+        pass
+
+
+async def test_silence_probe_asks_audibility_after_question(monkeypatch):
+    from types import SimpleNamespace
+    from app.voice.plivo_ws import VoiceCallSession
+    import app.voice.plivo_ws as pw
+
+    monkeypatch.setattr(pw, "SILENCE_PROBE_DELAY_S", 0.03)
+    session = VoiceCallSession(None, "job")
+    session.job = SimpleNamespace(preferred_language="hi-IN")
+    session._last_agent_question = "Aapki journey kaisi rahi?"
+    spoken = []
+
+    async def fake_speak(text, generation):
+        spoken.append(text)
+        return True
+
+    class FakePacer:
+        async def drain(self):
+            return None
+
+    session._speak_text = fake_speak
+    session.pacer = FakePacer()
+    session._arm_silence_probe()
+    deadline = asyncio.get_event_loop().time() + 0.5
+    while not spoken and asyncio.get_event_loop().time() < deadline:
+        await asyncio.sleep(0.01)
+    session._cancel_silence_probe()
+
+    assert spoken and spoken[0] == "Kya meri awaaz aa rahi hai?"
+
+
+def test_audibility_confirmation_does_not_mark_feedback_topic_covered():
+    from app.voice.plivo_ws import VoiceCallSession
+
+    session = VoiceCallSession(None, "job")
+    session._last_asked_topic = "timeliness"
+    session._audibility_probe_pending = True
+    session._update_topic_coverage("Haan, awaaz aa rahi hai.")
+    assert "timeliness" not in session._topics_covered
+    assert session._audibility_probe_pending is False
+
+    session._audibility_probe_pending = False
+    session._update_topic_coverage("Haan, bus time par thi.")
+    assert "timeliness" in session._topics_covered

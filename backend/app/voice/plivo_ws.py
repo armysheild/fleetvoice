@@ -7,8 +7,8 @@ Owns the full low-latency turn loop:
 Key design decisions:
 - Generation counter for barge-in: every interruption bumps the generation;
   stale audio belonging to older generations is dropped, never played.
-- 600ms post-final debounce: if the passenger resumes speaking within the
-  window, the pending agent response is cancelled (avoids talking over them).
+- 800ms post-final debounce plus utterance-aware holds: if the passenger
+  resumes within the window, the pending response is cancelled (avoids overlap).
 - Outbound pacer: audio leaves at strict realtime 20ms/frame regardless of
   how fast TTS synthesizes, keeping Plivo's jitter buffer shallow and the
   stereo recording sample-aligned.
@@ -37,9 +37,11 @@ from .sarvam_client import SarvamSTTClient, SarvamTTSClient
 
 log = logging.getLogger(__name__)
 
-ENDPOINTING_DEBOUNCE_S = 0.35
+ENDPOINTING_DEBOUNCE_S = 0.8
+SILENCE_PROBE_DELAY_S = 5.5
 MAX_TURNS = 8
 CLOSING_BUFFER_SECONDS = 12
+TIMELINESS_RESERVE_MS = 28_000
 
 GOODBYE_MARKERS = (
     "alvida", "अलविदा", "goodbye", "bye",
@@ -73,6 +75,106 @@ def is_uncertain_serious_driving_report(text: str) -> bool:
     return bool(severe and len(normalized.split()) <= 5)
 
 
+TOPIC_SEQUENCE = ("timeliness", "driver_staff", "ac", "cleanliness", "comfort")
+TOPIC_LABELS = {
+    "overall": "overall journey",
+    "timeliness": "departure and arrival timeliness",
+    "driver_staff": "driver and staff behaviour",
+    "ac": "AC/cooling",
+    "cleanliness": "bus cleanliness",
+    "comfort": "overall comfort",
+}
+TOPIC_QUESTIONS = {
+    "hi": {
+        "overall": "Aapki journey kaisi rahi?",
+        "timeliness": "Kya bus time par chali aur time par pahunchi?",
+        "driver_staff": "Driver aur staff ka bartav kaisa tha?",
+        "ac": "Bus ka AC cooling kaisa tha?",
+        "cleanliness": "Bus ki safai kaisi thi?",
+        "comfort": "Bus mein overall comfort kaisa tha?",
+    },
+    "en": {
+        "overall": "How was your journey?",
+        "timeliness": "Did the bus depart and arrive on time?",
+        "driver_staff": "How was the behaviour of the driver and staff?",
+        "ac": "How was the AC cooling in the bus?",
+        "cleanliness": "How was the cleanliness of the bus?",
+        "comfort": "How was the overall comfort in the bus?",
+    },
+    "mr": {
+        "overall": "तुमचा प्रवास कसा होता?",
+        "timeliness": "बस वेळेवर सुटली आणि वेळेवर पोहोचली का?",
+        "driver_staff": "ड्रायव्हर आणि स्टाफचा सलूक कसा होता?",
+        "ac": "बसमधील एसी कूलिंग कसे होते?",
+        "cleanliness": "बसची स्वच्छता कशी होती?",
+        "comfort": "बसमधील एकूणच comfort कसा होता?",
+    },
+}
+AUDIBILITY_LINES = {
+    "hi": "Kya meri awaaz aa rahi hai?",
+    "en": "Can you hear me?",
+    "mr": "माझा आवाज येतो आहे का?",
+}
+
+_TOPIC_PATTERNS = {
+    "timeliness": re.compile(
+        r"\b(time|timely|late|early|punctual|arrival|departure|reached|reach|on\s*time)\b|"
+        r"samay|samey|waqt|late|let|टाइम|समय|वेळेवर|वेळेत|उशिरा|लेट|पहुँची|पहुंची", re.I),
+    "driver_staff": re.compile(
+        r"\b(driver|staff|conductor|behaviour|behavior|rude|polite|friendly)\b|"
+        r"bartav|ड्राइवर|ड्रायव्हर|स्टाफ|चालक|कर्मचारी|सलूक", re.I),
+    "ac": re.compile(r"\b(ac|a/c|cooling|cool|cold)\b|एसी|एसी cooling|ठंडक", re.I),
+    "cleanliness": re.compile(
+        r"\b(clean|cleanliness|hygiene|hygienic|dirty)\b|safai|सफाई|स्वच्छता|गंदी", re.I),
+    "comfort": re.compile(r"\b(comfort|comfortable|seat|seats|smooth)\b|आराम|comfort", re.I),
+}
+SERIOUS_REPORT = re.compile(
+    r"rash\s+driving|dangerous\s+driving|harass|lost\s+luggage|accident|unsafe|रश\s+ड्राइविंग|रैश\s+ड्राइविंग",
+    re.I,
+)
+END_CONVERSATION = re.compile(
+    r"\b(bye|goodbye|alvida|end\s+the\s+call|no\s+more|that'?s\s+all)\b|अलविदा", re.I,
+)
+
+
+def infer_topics_from_text(text: str) -> set[str]:
+    """Best-effort topic detector used only to avoid repeated questions."""
+    return {topic for topic, pattern in _TOPIC_PATTERNS.items() if pattern.search(text or "")}
+
+
+def is_question_sentence(text: str) -> bool:
+    return "?" in text or "؟" in text
+
+
+def is_greeting_only(text: str) -> bool:
+    normalized = re.sub(r"[.!?,।\s]+", " ", (text or "").lower()).strip()
+    return normalized in {"hello", "hi", "hii", "namaste", "namaskar", "haan hello", "hello hello"}
+
+
+def is_meaningful_passenger_answer(text: str) -> bool:
+    return bool((text or "").strip()) and text != UNCLEAR_TRANSCRIPT and not is_greeting_only(text)
+
+
+def question_matches_topic(question: str, topic: str) -> bool:
+    topics = infer_topics_from_text(question)
+    if topic == "overall":
+        return not topics
+    return topics == {topic}
+
+
+def bundles_ac_and_cleanliness(question: str) -> bool:
+    topics = infer_topics_from_text(question)
+    return "ac" in topics and "cleanliness" in topics
+
+
+def is_clear_serious_report(text: str) -> bool:
+    return bool(SERIOUS_REPORT.search(text or "")) and not is_uncertain_serious_driving_report(text)
+
+
+def passenger_wants_to_end(text: str) -> bool:
+    return bool(END_CONVERSATION.search(text or ""))
+
+
 CLOSING_LINES = {
     "hi": "धन्यवाद! आपकी प्रतिक्रिया हमारे लिए बहुत महत्वपूर्ण है। आपका दिन शुभ हो।",
     "mr": "धन्यवाद! तुमचा अभिप्राय आमच्यासाठी खूप महत्त्वाचा आहे. तुमचा दिवस शुभ हो.",
@@ -92,6 +194,11 @@ def canonical_voice_language(value: str | None) -> Optional[str]:
     if not raw or raw == AUTO_LANGUAGE:
         return None
     lang = raw.split("-", 1)[0].lower()
+    if lang == "ur":
+        # Bulbul does not expose a production Urdu conversational voice in the
+        # current language map. Urdu-influenced Hindi speech is best served by
+        # the Hindi/Hinglish voice rather than an unexpected English fallback.
+        return "hi-IN"
     if lang not in CLOSING_LINES:
         return None
     return f"{lang}-IN"
@@ -191,11 +298,25 @@ class VoiceCallSession:
         self._opening_done = asyncio.Event()
         self._opening_done.set()
         self._passenger_speaking = False
+        self._active_utterance_idx: Optional[int] = None
+        self._ai_output_active = False
+        self._playback_token = 0
+        self._playback_watch_task: Optional[asyncio.Task] = None
         self._turns = 0
         self._initiated_hangup = False
         self._goodbye_started = False
         self._watchdog_task: Optional[asyncio.Task] = None
         self._hangup_task: Optional[asyncio.Task] = None
+        self._silence_probe_task: Optional[asyncio.Task] = None
+        self._silence_probe_attempts = 0
+        self._last_agent_question: Optional[str] = None
+        self._topics_covered: set[str] = set()
+        self._topic_attempts: dict[str, int] = {"overall": 1}
+        self._last_asked_topic: Optional[str] = "overall"
+        self._target_topic: Optional[str] = None
+        self._feedback_complete = False
+        self._language_locked = False
+        self._audibility_probe_pending = False
 
         self.job: Optional[CallJob] = None
         self.operator: Optional[Operator] = None
@@ -354,32 +475,92 @@ class VoiceCallSession:
             if mtype == "vad.speech_start":
                 idx = data.get("utterance_idx")
                 try:
+                    idx = int(idx) if idx is not None else None
+                except (TypeError, ValueError):
+                    idx = None
+                try:
                     confidence = float(data.get("confidence"))
                 except (TypeError, ValueError):
                     confidence = None
                 if idx is not None and confidence is not None:
-                    self._utterance_vad_confidence[int(idx)] = confidence
-                await self._handle_barge_in(confidence)
+                    self._utterance_vad_confidence[idx] = confidence
+                await self._handle_barge_in(confidence, idx)
+            elif mtype == "vad.speech_end":
+                idx = data.get("utterance_idx")
+                try:
+                    idx = int(idx) if idx is not None else None
+                except (TypeError, ValueError):
+                    idx = None
+                self._handle_speech_end(idx)
             elif mtype == "transcript.partial":
                 idx = data.get("utterance_idx")
                 text = data.get("transcript", "").strip()
                 if idx is not None and text:
-                    self._utterance_partials.setdefault(int(idx), []).append(text)
+                    idx = int(idx)
+                    self._utterance_partials.setdefault(idx, []).append(text)
+                    # Recognized partial speech is strong evidence that the passenger
+                    # resumed; treat it like a barge-in even if the VAD start raced or
+                    # was missed. This prevents overlap after a premature final.
+                    await self._handle_barge_in(None, idx)
             elif mtype == "transcript.final":
-                detected = canonical_voice_language(data.get("language_code"))
-                if detected:
-                    self.detected_language = detected
+                idx = data.get("utterance_idx")
+                try:
+                    idx = int(idx) if idx is not None else None
+                except (TypeError, ValueError):
+                    idx = None
+                if idx is None or self._active_utterance_idx in (None, idx):
+                    self._passenger_speaking = False
+                    if self._active_utterance_idx == idx:
+                        self._active_utterance_idx = None
+
                 text = data.get("transcript", "").strip()
                 if text:
+                    self._accept_detected_language(data, text)
+                    self._cancel_silence_probe()
                     if self._is_uncertain_transcript(data):
                         log.info("uncertain STT final for job %s replaced with unclear marker: %r", self.call_job_id, text)
                         text = UNCLEAR_TRANSCRIPT
-                    # merge consecutive finals: a passenger's pause should not
-                    # split one utterance into two agent turns
+                    # Merge consecutive finals, but hold the reply while a newer
+                    # utterance is active. This prevents mid-pause endpointing
+                    # from turning into AI/passenger overlap.
                     self._pending_finals.append(text)
-                    if self._debounce_task and not self._debounce_task.done():
-                        self._debounce_task.cancel()
-                    self._debounce_task = asyncio.create_task(self._debounced_response())
+                    self._schedule_response()
+
+    def _accept_detected_language(self, data: dict, text: str):
+        detected = canonical_voice_language(data.get("language_code"))
+        if not detected or self._language_locked:
+            return
+        try:
+            confidence = float(data.get("language_confidence"))
+        except (TypeError, ValueError):
+            confidence = None
+        if confidence is not None and confidence < 0.65:
+            return
+        self.detected_language = detected
+        word_count = len(re.findall(r"\S+", text))
+        if word_count >= 3 or (confidence is not None and confidence >= 0.9):
+            self._language_locked = True
+
+    def _cancel_debounce(self):
+        if self._debounce_task and not self._debounce_task.done():
+            self._debounce_task.cancel()
+
+    def _schedule_response(self):
+        if not self._pending_finals or self._passenger_speaking or self._stopped.is_set():
+            return
+        self._cancel_debounce()
+        self._debounce_task = asyncio.create_task(self._debounced_response())
+
+    def _handle_speech_end(self, idx: int | None):
+        if idx is None or self._active_utterance_idx in (None, idx):
+            self._passenger_speaking = False
+            if self._active_utterance_idx == idx:
+                self._active_utterance_idx = None
+        self._schedule_response()
+        if not self._pending_finals and self._last_agent_question and not self._goodbye_started:
+            # A noise burst can cancel the probe without producing any final
+            # transcript. Re-arm it so the call cannot silently stall.
+            self._arm_silence_probe()
 
     def _is_uncertain_transcript(self, data: dict) -> bool:
         """Conservative noise guard using Sarvam VAD confidence and partial coherence."""
@@ -402,19 +583,120 @@ class VoiceCallSession:
 
     # ---------------- barge-in ----------------
 
-    async def _handle_barge_in(self, confidence: float | None = None):
-        if self._goodbye_started or not self._opening_done.is_set():
+    async def _handle_barge_in(self, confidence: float | None = None, utterance_idx: int | None = None):
+        if self._goodbye_started:
             return
         if confidence is not None and confidence < 0.75:
             log.info("ignoring low-confidence noise speech_start for job %s: %.2f", self.call_job_id, confidence)
             return
         self._passenger_speaking = True
-        self.generation += 1  # invalidate all in-flight playback
-        if self._response_task and not self._response_task.done():
+        self._active_utterance_idx = utterance_idx
+        self._cancel_debounce()
+        self._cancel_silence_probe()
+        if not self._opening_done.is_set():
+            # Opening audio remains protected, but passenger speech state must
+            # still be tracked so a reply cannot start while they are talking.
+            return
+
+        response_active = self._response_task and not self._response_task.done()
+        output_active = self._ai_output_active or response_active or self._tts_lock.locked()
+        if not output_active:
+            # Passenger speech after a question has finished is a normal answer,
+            # not an interruption. Do not invalidate state or send vendor clears.
+            return
+
+        self.generation += 1  # invalidate active synthesis/playback only
+        if response_active:
             self._response_task.cancel()
         if self.pacer:
             await self.pacer.purge()
         await self._clear_audio()
+        self._ai_output_active = False
+
+    # ---------------- silence and topic control ----------------
+
+    def _cancel_silence_probe(self):
+        if self._silence_probe_task and not self._silence_probe_task.done():
+            self._silence_probe_task.cancel()
+        self._silence_probe_attempts = 0
+
+    def _arm_silence_probe(self):
+        self._cancel_silence_probe()
+        if self._stopped.is_set() or self._goodbye_started or not self._last_agent_question:
+            return
+        self._silence_probe_task = asyncio.create_task(self._silence_probe_loop())
+
+    async def _silence_probe_loop(self):
+        try:
+            while self._silence_probe_attempts < 2:
+                if self.pacer:
+                    await self.pacer.drain()
+                await asyncio.sleep(SILENCE_PROBE_DELAY_S)
+                if (self._stopped.is_set() or self._goodbye_started
+                        or not self._opening_done.is_set() or self._passenger_speaking
+                        or self._pending_finals
+                        or self._closing_start_ms() - self._elapsed_ms() <= 8_000
+                        or (self._response_task and not self._response_task.done())):
+                    return
+                self._silence_probe_attempts += 1
+                if self._silence_probe_attempts == 1:
+                    lang = self._speech_language().split("-", 1)[0]
+                    text = AUDIBILITY_LINES.get(lang, AUDIBILITY_LINES["hi"])
+                elif self._last_agent_question:
+                    text = self._last_agent_question
+                else:
+                    return
+                generation = self.generation
+                is_audibility_probe = self._silence_probe_attempts == 1
+                ok = await self._speak_text(text, generation)
+                if not ok or generation != self.generation:
+                    return
+                self._audibility_probe_pending = is_audibility_probe
+                self.transcript.append({
+                    "speaker": "agent", "text": text, "timestamp_ms": self._elapsed_ms(),
+                })
+        except asyncio.CancelledError:
+            pass
+
+    def _canonical_topic_question(self, topic: str) -> str:
+        lang = self._speech_language().split("-", 1)[0]
+        questions = TOPIC_QUESTIONS.get(lang, TOPIC_QUESTIONS["hi"])
+        return questions[topic]
+
+    def _update_topic_coverage(self, passenger_text: str):
+        if not is_meaningful_passenger_answer(passenger_text):
+            return
+        if self._audibility_probe_pending:
+            # "Haan, awaaz aa rahi hai" confirms audibility, not the feedback
+            # topic itself. Only explicit topic words in that answer count.
+            self._audibility_probe_pending = False
+            self._topics_covered.update(infer_topics_from_text(passenger_text))
+            return
+        if self._last_asked_topic:
+            self._topics_covered.add(self._last_asked_topic)
+        self._topics_covered.update(infer_topics_from_text(passenger_text))
+
+    def _select_next_topic(self, passenger_text: str) -> str | None:
+        if passenger_wants_to_end(passenger_text) or is_clear_serious_report(passenger_text):
+            return None
+        if not is_meaningful_passenger_answer(passenger_text) and self._last_asked_topic:
+            if self._topic_attempts.get(self._last_asked_topic, 0) < 2:
+                return self._last_asked_topic
+        if (self._elapsed_ms() >= TIMELINESS_RESERVE_MS
+                and "timeliness" not in self._topics_covered
+                and self._topic_attempts.get("timeliness", 0) < 2):
+            return "timeliness"
+        for topic in TOPIC_SEQUENCE:
+            if topic not in self._topics_covered and self._topic_attempts.get(topic, 0) < 2:
+                return topic
+        return None
+
+    def _prepare_conversation_topic(self, passenger_text: str) -> str | None:
+        self._update_topic_coverage(passenger_text)
+        target = self._select_next_topic(passenger_text)
+        self._target_topic = target
+        self._feedback_complete = target is None and not is_clear_serious_report(passenger_text)
+        return target
 
     # ---------------- speaking ----------------
 
@@ -426,6 +708,19 @@ class VoiceCallSession:
             bus_number=self.bus.bus_number if self.bus else "",
             driver_name=self.trip.driver_name if self.trip else "",
         )
+        if self._target_topic:
+            covered = ", ".join(TOPIC_LABELS[t] for t in sorted(self._topics_covered)) or "none yet"
+            prompt += (
+                f"\nConversation control: topics already covered or volunteered: {covered}. "
+                f"The next required feedback topic is exactly {TOPIC_LABELS[self._target_topic]}. "
+                "Acknowledge the passenger naturally, then ask exactly one simple question only about that topic. "
+                "Do not ask about any other feedback topic and never combine AC with cleanliness in one question."
+            )
+        elif self._feedback_complete:
+            prompt += (
+                "\nConversation control: feedback collection is complete or the passenger wants to end. "
+                "Acknowledge the latest answer briefly and say one final goodbye now."
+            )
         remaining_ms = self._closing_start_ms() - self._elapsed_ms()
         if remaining_ms <= 12_000:
             prompt += (
@@ -487,8 +782,12 @@ class VoiceCallSession:
                 # Synthesis finishing is not playback finishing. Keep the opening
                 # protected until the last frame has actually reached the phone.
                 await self.pacer.drain()
+            if is_question_sentence(opening):
+                self._last_agent_question = opening
         finally:
             self._opening_done.set()
+        if is_question_sentence(opening):
+            self._arm_silence_probe()
 
     async def _close_tts(self):
         if self._tts:
@@ -509,6 +808,23 @@ class VoiceCallSession:
         self._tts_language = language
         return tts
 
+    async def _watch_playback_tail(self, token: int):
+        """Clear output-active state only after realtime playback has drained."""
+        try:
+            while True:
+                if self.pacer:
+                    await self.pacer.drain()
+                if not self._tts_lock.locked():
+                    break
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(0.12)
+            if self.pacer:
+                await self.pacer.drain()
+            if token == self._playback_token:
+                self._ai_output_active = False
+        except asyncio.CancelledError:
+            pass
+
     async def _speak_text(self, text: str, generation: int) -> bool:
         """Synthesize text and push frames through the pacer. Returns False if interrupted.
 
@@ -522,29 +838,35 @@ class VoiceCallSession:
         async with self._tts_lock:
             if generation != self.generation or self._stopped.is_set():
                 return False
+            self._playback_token += 1
+            playback_token = self._playback_token
+            self._ai_output_active = True
             try:
-                tts = await self._get_tts(self._speech_language())
-            except Exception as e:
-                log.error("TTS connect failed: %s", e)
-                return False
+                try:
+                    tts = await self._get_tts(self._speech_language())
+                except Exception as e:
+                    log.error("TTS connect failed: %s", e)
+                    return False
 
-            try:
-                async for pcm_chunk in tts.synthesize_stream(one_sentence()):
-                    if generation != self.generation or self._stopped.is_set():
-                        # Interrupted synthesis may still have audio queued vendor-side.
-                        # Do not reuse that socket for the next utterance or stale
-                        # audio can leak into it; close and reconnect on demand.
-                        await self._close_tts()
-                        return False
-                    await self.pacer.push(pcm_chunk)
-                return True
-            except asyncio.CancelledError:
-                await self._close_tts()
-                raise
-            except Exception as e:
-                log.error("TTS stream error: %s", e)
-                await self._close_tts()
-                return False
+                try:
+                    async for pcm_chunk in tts.synthesize_stream(one_sentence()):
+                        if generation != self.generation or self._stopped.is_set():
+                            # Interrupted synthesis may still have audio queued vendor-side.
+                            # Do not reuse that socket for the next utterance or stale
+                            # audio can leak into it; close and reconnect on demand.
+                            await self._close_tts()
+                            return False
+                        await self.pacer.push(pcm_chunk)
+                    return True
+                except asyncio.CancelledError:
+                    await self._close_tts()
+                    raise
+                except Exception as e:
+                    log.error("TTS stream error: %s", e)
+                    await self._close_tts()
+                    return False
+            finally:
+                self._playback_watch_task = asyncio.create_task(self._watch_playback_tail(playback_token))
 
     async def _debounced_response(self):
         """Wait out the endpointing debounce; cancel if passenger resumes."""
@@ -563,6 +885,9 @@ class VoiceCallSession:
                 await asyncio.sleep(ENDPOINTING_DEBOUNCE_S)
         except asyncio.CancelledError:
             return
+        if self._passenger_speaking:
+            return  # speech_end/new final will reschedule; keep pending finals merged
+        self._cancel_silence_probe()
         passenger_text = " ".join(self._pending_finals).strip()
         self._pending_finals.clear()
         if not passenger_text:
@@ -599,9 +924,13 @@ class VoiceCallSession:
                 self.transcript.append({
                     "speaker": "agent", "text": confirmation, "timestamp_ms": self._elapsed_ms(),
                 })
+                self._last_agent_question = confirmation
+                self._arm_silence_probe()
             return
 
+        target_topic = self._prepare_conversation_topic(passenger_text)
         agent_text_parts = []
+        asked_question = False
 
         def record_agent_text():
             full = " ".join(agent_text_parts).strip()
@@ -618,16 +947,27 @@ class VoiceCallSession:
                 session_id=self.call_job_id,
             )
             terminal_goodbye = False
+            question_sentences_seen = 0
             async for sentence in chunks:
                 if generation != self.generation or self._stopped.is_set():
                     record_agent_text()  # preserve the interrupted context for extraction
                     return
                 time_constrained = self._closing_start_ms() - self._elapsed_ms() <= 12_000
-                if time_constrained and ("?" in sentence or "؟" in sentence):
-                    # Near the mandatory hangup boundary, a new question cannot
-                    # receive a useful answer; keep any acknowledgment but skip
-                    # question sentences even if the model ignores the prompt.
-                    break
+                if is_question_sentence(sentence):
+                    if time_constrained or not target_topic:
+                        # No new question when closing, when feedback is complete,
+                        # or while handling a serious report/end-of-call intent.
+                        continue
+                    question_sentences_seen += 1
+                    if question_sentences_seen > 1:
+                        continue
+                    if (bundles_ac_and_cleanliness(sentence)
+                            or not question_matches_topic(sentence, target_topic)):
+                        sentence = self._canonical_topic_question(target_topic)
+                    if not asked_question:
+                        self._topic_attempts[target_topic] = self._topic_attempts.get(target_topic, 0) + 1
+                    asked_question = True
+                    self._last_agent_question = sentence
                 agent_text_parts.append(sentence)
                 ok = await self._speak_text(sentence, generation)
                 if not ok:
@@ -640,6 +980,21 @@ class VoiceCallSession:
                     # must not erase or duplicate the ending.
                     self._goodbye_started = True
                     break
+
+            if (target_topic and not asked_question and not terminal_goodbye
+                    and self._closing_start_ms() - self._elapsed_ms() > 12_000):
+                # Even a cooperative LLM can produce only an acknowledgment. The
+                # state machine owns progression, so append exactly one safe topic question.
+                sentence = self._canonical_topic_question(target_topic)
+                agent_text_parts.append(sentence)
+                self._topic_attempts[target_topic] = self._topic_attempts.get(target_topic, 0) + 1
+                asked_question = True
+                self._last_agent_question = sentence
+                ok = await self._speak_text(sentence, generation)
+                if not ok:
+                    record_agent_text()
+                    return
+
             full = record_agent_text()
             if terminal_goodbye or (full and is_goodbye_text(full)):
                 self._goodbye_started = True
@@ -652,6 +1007,11 @@ class VoiceCallSession:
                 # one canonical closing. This is deterministic even when the LLM
                 # tries to ask another question near the vendor time limit.
                 await self._say_goodbye()
+            elif self._feedback_complete and not self._goodbye_started:
+                await self._say_goodbye()
+            elif asked_question and generation == self.generation and not self._stopped.is_set():
+                self._last_asked_topic = target_topic
+                self._arm_silence_probe()
         except asyncio.CancelledError:
             record_agent_text()
         except Exception as e:
@@ -660,6 +1020,7 @@ class VoiceCallSession:
     async def _say_goodbye(self):
         if self._goodbye_started or self._stopped.is_set():
             return
+        self._cancel_silence_probe()
         self._goodbye_started = True
         closing = self._closing_text()
         await self._speak_text(closing, self.generation)
@@ -723,6 +1084,9 @@ class VoiceCallSession:
     async def _finalize(self):
         if self._response_task and not self._response_task.done():
             self._response_task.cancel()
+        self._cancel_silence_probe()
+        if self._playback_watch_task and not self._playback_watch_task.done():
+            self._playback_watch_task.cancel()
         if self.stt:
             await self.stt.close()
         await self._close_tts()
